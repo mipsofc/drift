@@ -9,6 +9,8 @@ import QrScanner from './QrScanner.svelte';
 import {cleanPageLink,scanLink} from './page-tools.mjs';
 import {addVisit,historyKey,readHistory,searchTerm,type HistoryEntry} from './history';
 import SiteIcon from './SiteIcon.svelte';
+import NewTabGreeting from './NewTabGreeting.svelte';
+import GlyphPlayer from './GlyphPlayer.svelte';
 import {cacheFavicon,cachePageTitle,loadPageCache,pageKey,siteKey} from './page-cache';
 import appIcon from './drift-icon.png';
 import {readSession,writeSession,rememberClosed,reopenTab,nextTabId,type ClosedTab,type SessionTab as Tab} from './session';
@@ -31,6 +33,8 @@ async function captionAction(action:'minimize'|'maximize'|'close'){
 let tabs:Tab[]=[{id:1,url:'',title:'New tab'}], current=1, next=2; let closed:ClosedTab[]=[];
 let layout:Layout='side', pins:Pin[]=[], address='', query='', panel='welcome', ready=false;
 let settingsSection='Appearance', background='wallpaper', blurBackground=false, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, addressOpen=false, hydrated=false;
+let showNewTabGreeting=true;
+let glyphLayout:'off'|'island'|'card'='island';
 let message='', busy=false, surface:HTMLElement, settingsSheet:HTMLElement, field:HTMLInputElement, pinTitle='',pinUrl='',pinIcon='';
 let pinLookupTimer:ReturnType<typeof setTimeout>;
 let pinLookup: {url:string; task:Promise<PinMetadata>}|undefined;
@@ -57,7 +61,7 @@ $: schedulePinLookup(panel,pinAddress);
 $: inlineAddressMode=toolbar==='minimal'&&density==='compact';
 $: inlineAddress=inlineAddressMode&&addressOpen;
 $: floatingAddress=toolbar==='minimal'&&addressOpen&&!inlineAddressMode;
-$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory});
+$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,showNewTabGreeting,glyphLayout,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory});
 $: if(hydrated) saveSession(tabs,current,closed);
 function saveSession(snapshot:Tab[],selected:number,recent:ClosedTab[]){try{writeSession(localStorage,snapshot,selected,recent);}catch{}}
 function flushSession(){if(hydrated)saveSession(tabs,current,closed);}
@@ -69,6 +73,8 @@ onMount(()=>{
  try{const raw=localStorage.getItem('drift-settings-v1');if(raw){const s=JSON.parse(raw);layout=s.layout==='top'?'top':'side';pins=Array.isArray(s.pins)?s.pins.filter((p:Pin)=>typeof p.title==='string'&&valid(p.url)):[];ready=s.setup===true;panel=ready?'':'welcome';
    if(['wallpaper','custom','plain'].includes(s.background)) background=s.background;
    blurBackground=s.blurBackground===true;
+   showNewTabGreeting=s.showNewTabGreeting!==false;
+   glyphLayout=s.glyphLayout==='off'||s.glyphLayout==='card'?s.glyphLayout:'island';
    wallpaper=typeof s.wallpaper==='string'&&s.wallpaper.startsWith('data:image/')?s.wallpaper:'';
    avatar=typeof s.avatar==='string'&&s.avatar.startsWith('data:image/')?s.avatar:'';
    banner=typeof s.banner==='string'&&s.banner.startsWith('data:image/')?s.banner:'';
@@ -635,6 +641,9 @@ function keys(e:KeyboardEvent){
   {:else if !active.url}
     <section inert={panel==='unpin'} class="home scene" class:fogline={background==='wallpaper'||background==='custom'&&!wallpaper} class:plain={background==='plain'} class:blurred={blurBackground&&background!=='plain'}>
       <div class="scene-background" aria-hidden="true"><div class="scene-wallpaper">{#if background==='custom'&&wallpaper}<img src={wallpaper} alt=""/>{/if}</div></div>
+      {#if native&&glyphLayout!=='off'}
+        <GlyphPlayer layout={glyphLayout} tabIds={tabs.filter(tab=>tab.url&&!tab.sleeping).map(tab=>tab.id)} {reduceMotion}/>
+      {/if}
       {#if toolbar==='minimal'}
       <div class="wallpaper-actions" role="group" aria-label="New tab controls">
         {@render profileButton()}
@@ -645,7 +654,7 @@ function keys(e:KeyboardEvent){
         {@render wallpaperSettings()}
       {/if}
       <div class="home-inner">
-        <div class="home-brand" aria-label="Drift"><span>Drift</span></div>
+        {#key showNewTabGreeting}<NewTabGreeting enabled={showNewTabGreeting} />{/key}
         <form class="home-search" on:submit|preventDefault={()=>go(query)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-fill="" cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><input aria-label="Search or go to a site" bind:value={query} placeholder={'Search '+searchLabel+' or enter a URL'} /><button class:show-go={query.trim().length>0} title="Search" aria-label="Search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>
         <div class="quick-grid" aria-label="Pinned sites">
           {#each pins as pin (pin.url)}
@@ -673,8 +682,8 @@ function keys(e:KeyboardEvent){
 <button class="split-divider" style:left={(splitRatio*100)+'%'} aria-label="Resize split view; use left and right arrows" on:pointerdown={resizeSplit} on:pointermove={resizeSplit} on:keydown={resizeByKey}></button>
 {/if}
   {#if panel==='settings'}
-<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" class:appearance-sheet={settingsSection==='Appearance'} use:observeSheet bind:this={settingsSheet} tabindex="-1">
-    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
+<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" use:observeSheet bind:this={settingsSheet} tabindex="-1">
+    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
   </div></div>
 {:else if panel==='pin'}
 <div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}}>
@@ -807,7 +816,6 @@ main.website{overflow:hidden}
 .text-button .icon{width:14px;height:14px}
 .home{display:grid;align-items:start;justify-items:center;min-height:100%;padding:clamp(72px,17vh,160px) 28px 40px}
 .home-inner{width:min(100%,520px)}
-.home-brand{display:flex;align-items:center;justify-content:center;gap:9px;margin:0 0 25px;color:#f3f6f8;font:600 25px/1 'Segoe UI Variable Display','Segoe UI',sans-serif;letter-spacing:-.035em}
 .home-search{display:flex;align-items:center;height:44px;background:#1b1d21;border:1px solid #454a52;border-radius:7px;padding:0 5px 0 13px;transition:border-color .12s,background-color .12s}
 .home-search:focus-within{border-color:#5a6a78}
 .home-search>svg{opacity:.6;flex:none}
@@ -914,7 +922,6 @@ main{background:var(--canvas);margin:0 8px 8px 0;border-radius:var(--radius-pane
 .scene-background{background:rgb(10 14 18 / .36)}
 .scene-background::after{display:none}
 .home-inner{width:min(100%,510px)}
-.home-brand{gap:10px;margin-bottom:20px;font-size:34px;font-weight:650;letter-spacing:-.035em}
 .scene .home-search{height:46px;border-radius:12px;background:#202225;border-color:#3d4146;padding-left:15px}
 .scene .home-search:focus-within{border-color:var(--accent)}
 .scene .home-search button{border-radius:7px}
@@ -980,12 +987,11 @@ main>.notice{z-index:5}
 .browser{--drift-ease:cubic-bezier(.2,.8,.2,1)}
 .settings-overlay{justify-items:center;align-items:center}
 .settings-sheet,main.website .settings-sheet{
- width:min(688px,calc(100% - 30px));height:min(var(--settings-height,524px),calc(100% - 28px));
+ width:min(688px,calc(100% - 30px));height:min(524px,calc(100% - 28px));
  pointer-events:auto;container-type:inline-size;
  border:0;border-radius:14px;box-shadow:0 15px 44px rgb(0 0 0/.30);
- overflow:hidden;transition:height 190ms var(--drift-ease);animation:drift-panel-in 210ms var(--drift-ease) both
+ overflow:hidden;animation:drift-panel-in 210ms var(--drift-ease) both
 }
-.settings-sheet.appearance-sheet{--settings-height:620px}
 main.website .settings-sheet{box-shadow:none;animation:drift-panel-cover 180ms var(--drift-ease) both}
 .settings-overlay:not(.over-site){background:rgb(10 12 14/.36);animation:drift-fade 180ms ease-out both}
 .shortcut-overlay .shortcut-sheet{animation:drift-panel-in 220ms var(--drift-ease) both}
@@ -1032,7 +1038,6 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .tab.active{box-shadow:none}
 .home.scene{align-content:center;align-items:center;padding:28px 20px 46px}
 .home-inner{width:min(100%,410px)}
-.home-brand{margin-bottom:17px;font-size:31px}
 .scene .home-search{
  height:43px;border:0;border-radius:14px;
  background:#212327;padding:0 7px 0 14px;
@@ -1154,7 +1159,6 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .browser .profile-actions :is(.downloads-button,.profile-button):hover,.browser .profile-actions .downloads-button[aria-expanded=true]{background:var(--raised);color:var(--ink)}
 .scene-background{background:none}
 .scene-background::after{display:block;background:rgb(10 14 18 / .28)}
-.home-brand{font-size:27px;line-height:1.15;font-weight:600;letter-spacing:-.025em;text-shadow:0 1px 4px rgb(0 0 0 / .65)}
 .scene .home-search{height:44px;padding-inline:13px 7px;border-radius:12px;background:#222428;transition:background-color var(--ui-motion)}
 .scene .home-search:hover{background:#27292d}
 .scene .home-search:focus-within{background:#2d3034}

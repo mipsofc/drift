@@ -1,7 +1,7 @@
-# Drift 0.1.12
+# Drift 0.1.13
 
-- Right-click a tab to mute or unmute it. A speaker icon marks muted tabs, and Drift remembers the setting when a tab sleeps or the session is restored.
-- In Settings → Profile, click the profile picture or banner to choose an image. Edit controls appear on hover or keyboard focus, and custom images can be reset from the preview.
-- Searches from the address bar and new tab page open directly in your selected engine: Google, DuckDuckGo, or Bing.
+- New tabs show the local date, time, and a greeting. Turn off the greeting in Settings → Appearance to restore the Drift wordmark.
+- Control Glyph playback from the new-tab page when Glyph is playing in a browser tab or the Windows desktop app. Choose Island, Corner card, or Off in Settings → Appearance.
+- Appearance settings are grouped by New tab, Tabs, Toolbar, Window, and Accessibility.
 
 Download the Windows x64 installer under **Assets**, or update in Drift under **Settings → About → Check for updates**.

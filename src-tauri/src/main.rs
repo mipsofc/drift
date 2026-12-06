@@ -7,6 +7,7 @@ mod bookmarks;
 mod downloads;
 mod shortcut_metadata;
 mod page_tools;
+mod glyph;
 #[cfg(windows)]
 mod favicons;
 
@@ -306,6 +307,7 @@ async fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,muted:bool
     let initial_url=if muted {Url::parse("about:blank").expect("valid blank URL")} else {url.clone()};
     let settings=WebviewBuilder::new(label,WebviewUrl::External(initial_url))
         .data_directory(data)
+        .initialization_script(glyph::WEB_INIT)
         .disable_drag_drop_handler()
         .on_navigation(web_url)
         .on_new_window(move |target,_| {
@@ -514,7 +516,7 @@ fn main(){
     #[cfg(windows)]
     let builder = builder.manage(favicons::PageIcons::default());
     builder.manage(PageTitle::default()).manage(PageGeometry::default()).manage(ActivePage::default()).manage(CompanionPage::default()).manage(downloads::Downloads::default()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,page_set_muted,import_bookmarks,drift_update_info,downloads::downloads_list])
+        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,page_set_muted,import_bookmarks,drift_update_info,downloads::downloads_list,glyph::glyph_now_playing,glyph::glyph_control])
         .run(tauri::generate_context!()).expect("Drift could not start");
 }
 #[cfg(test)]

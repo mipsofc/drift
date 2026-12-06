@@ -37,6 +37,8 @@ export let section='Appearance';
 export let layout:'side'|'top'='side';
 export let background='wallpaper';
 export let blurBackground=false;
+export let showNewTabGreeting=true;
+export let glyphLayout:'off'|'island'|'card'='island';
 export let wallpaper='';
 export let profileName='';
 export let avatar='';
@@ -104,30 +106,47 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
       </button>
     </header>
     {#if section==='Appearance'}
-      <h2>New tab background</h2>
-      <div class="background-options">
-        {#each variations as v}
-          <button class="option" on:click={()=>background=v.key} aria-pressed={background===v.key}>
-            <span class={'sample '+v.key}>{#if v.key==='custom'&&wallpaper}<img src={wallpaper} alt="" />{/if}</span>
-            <span class="option-text"><strong>{v.title}</strong><span>{v.hint}</span></span>
-            <span class="choice-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 8 2.5 2.5L12 5"/></svg></span>
-          </button>
-        {/each}
-      </div>
-      {#if background==='custom'}<label class="file-button">Choose background<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" on:change={(e)=>updateImage(e,'wallpaper')} /></label>{/if}
-      <div class="setting-line wallpaper-blur">
-        <span>Blur wallpaper</span>
-        {@render choices('Blur wallpaper', {off:'Off', on:'On'}, blurBackground?'on':'off', value=>blurBackground=value==='on')}
-      </div>
-      <h2>Browser layout</h2>
-      <div class="pref-group">
-        <div class="setting-line">
-          <span>Tabs</span>
-          {@render choices('Tabs', {side:'Side', top:'Top'}, layout, (key)=>layout=key==='top'?'top':'side')}
+      <section class="appearance-section" aria-labelledby="appearance-new-tab">
+        <h2 id="appearance-new-tab">New tab</h2>
+        <div class="background-options">
+          {#each variations as v}
+            <button class="option" on:click={()=>background=v.key} aria-pressed={background===v.key}>
+              <span class={'sample '+v.key}>{#if v.key==='custom'&&wallpaper}<img src={wallpaper} alt="" />{/if}</span>
+              <span class="option-text"><strong>{v.title}</strong><span>{v.hint}</span></span>
+              <span class="choice-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 8 2.5 2.5L12 5"/></svg></span>
+            </button>
+          {/each}
+        </div>
+        {#if background==='custom'}<label class="file-button">Choose background<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" on:change={(e)=>updateImage(e,'wallpaper')} /></label>{/if}
+        <div class="setting-line wallpaper-blur">
+          <span>Blur wallpaper</span>
+          {@render choices('Blur wallpaper', {off:'Off', on:'On'}, blurBackground?'on':'off', value=>blurBackground=value==='on')}
         </div>
         <div class="setting-line">
-          <span>Toolbar</span>
-          {@render choices('Toolbar', {standard:'Standard', minimal:'Minimal'}, toolbar, (key)=>toolbar=key)}
+          <span>New tab greeting</span>
+          {@render choices('New tab greeting', {off:'Off', on:'On'}, showNewTabGreeting?'on':'off', value=>showNewTabGreeting=value==='on')}
+        </div>
+        <div class="setting-line">
+          <span>Glyph playback</span>
+          {@render choices('Glyph playback', {off:'Off', island:'Island', card:'Corner card'}, glyphLayout, value=>glyphLayout=value==='card'||value==='off'?value:'island')}
+        </div>
+      </section>
+      <section class="appearance-section" aria-labelledby="appearance-tabs">
+        <h2 id="appearance-tabs">Tabs</h2>
+        <div class="setting-line">
+          <span>Tabs position</span>
+          {@render choices('Tabs position', {side:'Side', top:'Top'}, layout, (key)=>layout=key==='top'?'top':'side')}
+        </div>
+        <div class="setting-line">
+          <span>Tab close buttons</span>
+          {@render choices('Tab close buttons', {hover:'On hover', always:'Always'}, closeButtons, (key)=>closeButtons=key==='always'?'always':'hover')}
+        </div>
+      </section>
+      <section class="appearance-section" aria-labelledby="appearance-toolbar">
+        <h2 id="appearance-toolbar">Toolbar</h2>
+        <div class="setting-line">
+          <span>Toolbar style</span>
+          {@render choices('Toolbar style', {standard:'Standard', minimal:'Minimal'}, toolbar, (key)=>toolbar=key)}
         </div>
         <div class="setting-line">
           <span>Toolbar spacing</span>
@@ -137,19 +156,21 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
           <span>Icon style</span>
           {@render choices('Icon style', {outline:'Outline', filled:'Filled'}, iconStyle, (key)=>iconStyle=key)}
         </div>
+      </section>
+      <section class="appearance-section" aria-labelledby="appearance-window">
+        <h2 id="appearance-window">Window</h2>
         <div class="setting-line">
           <span>Home button</span>
           {@render choices('Home button', {show:'Show', hide:'Hide'}, showHome?'show':'hide', (key)=>showHome=key==='show')}
         </div>
-        <div class="setting-line">
-          <span>Tab close buttons</span>
-          {@render choices('Tab close buttons', {hover:'On hover', always:'Always'}, closeButtons, (key)=>closeButtons=key==='always'?'always':'hover')}
-        </div>
+      </section>
+      <section class="appearance-section" aria-labelledby="appearance-accessibility">
+        <h2 id="appearance-accessibility">Accessibility</h2>
         <div class="setting-line">
           <span>Motion</span>
           {@render choices('Motion', {full:'Full', reduced:'Reduced'}, reduceMotion?'reduced':'full', (key)=>reduceMotion=key==='reduced')}
         </div>
-      </div>
+      </section>
     {:else if section==='Shortcuts'}
       <div class="pref-group">
         <div class="setting-line"><span><strong>Saved sites</strong><small>{pinCount} {pinCount===1?'shortcut':'shortcuts'} on your new-tab page</small></span></div>
@@ -312,7 +333,9 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
   background:transparent;
   color:var(--settings-muted);
 }
-h2 {margin:14px 0 6px;color:#c5c9cf;font-size:12px;font-weight:600}
+.appearance-section:first-of-type {padding-top:12px}
+.appearance-section + .appearance-section {margin-top:12px;padding-top:11px;border-top:1px solid rgb(255 255 255 / 8%)}
+.appearance-section h2 {margin:0 0 6px;color:var(--settings-muted);font-size:12px;font-weight:600;letter-spacing:.035em}
 .background-options {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 .option {
   position:relative;
@@ -360,6 +383,7 @@ h2 {margin:14px 0 6px;color:#c5c9cf;font-size:12px;font-weight:600}
   padding:5px 0;
 }
 .setting-line+.setting-line {border-top:1px solid var(--settings-divider)}
+.appearance-section .setting-line + .setting-line {border-top:0}
 .setting-line small {display:block;margin-top:3px}
 .setting-line input:not([type=file]),.file-button,.secondary {
   min-height:28px;

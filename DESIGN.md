@@ -20,7 +20,7 @@ Drift is a quiet, dark desktop browser. Use Helium, Firefox, and Linear as refer
 
 ## New tab and shortcuts
 
-- Keep the Drift wordmark, wallpaper, search field, and centered shortcut group. Appearance lets users blur the wallpaper independently of the controls. Keep secondary controls quiet. The search glyph should be clearly legible. Prevent selection of interface labels without blocking text editing or selection on sites.
+- Place the local date and time above a short greeting, centered over the search field and shortcuts. Appearance lets users switch the greeting to the Drift wordmark and blur the wallpaper independently of the controls. Keep secondary controls quiet. The search glyph should be clearly legible. Prevent selection of interface labels without blocking text editing or selection on sites.
 - Shortcuts and the icon-only add control are 36 px tall. Use a 21 px favicon slot and a centered 18 px plus. Give plus-only buttons a tooltip and an accessible name. Show actual favicons directly on the shortcut surface, with no separate tile behind the image.
 - After a brief hover, crossfade the favicon into the remove control in the same slot. Also reveal removal on keyboard focus. Do not reserve space for a trailing delete control. Confirm removals in an in-app dialog before applying them.
 - In Add shortcut, ask for the website address first. Try the page title and favicon automatically. Mark the name optional, leave the name field editable, and allow custom artwork. Prefer an explicit name and custom icon if supplied. Fall back to a readable hostname and a letter if metadata is unavailable. Keep the dialog and its fields borderless.
