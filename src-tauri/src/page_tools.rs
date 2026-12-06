@@ -1,4 +1,9 @@
 #[cfg(windows)]
+pub fn set_menu_blur(page: &tauri::Webview, enabled: bool) {
+    let _ = page.eval(format!("{}({enabled})", include_str!("page_menu_blur.js")));
+}
+
+#[cfg(windows)]
 pub async fn capture(page: tauri::Webview) -> Result<Vec<u8>, String> {
     use std::{sync::mpsc, time::Duration};
     use webview2_com::{CapturePreviewCompletedHandler, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG};

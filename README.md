@@ -8,7 +8,8 @@ Under **Assets**, download the file ending in `x64-setup.exe`. Drift targets 64-
 
 ## Use Drift
 
-- Right-click the active tab to scan a QR code, copy a clean link, or change page zoom. QR images are processed locally, and links do not open automatically.
+- Press **Ctrl+Shift+Y** and drag around a QR code on the current page. Review the decoded URL before opening it. You can also scan from the active tab’s right-click menu. Images are processed locally.
+- Right-click the active tab to copy a clean link or change page zoom.
 - Put two pages side by side or use Sleep Tab to unload a page. Drift restores your tab list and loads background tabs when selected.
 - Import bookmarks from an HTML export in **Settings → Shortcuts**. Check for updates in **Settings → About**.
 

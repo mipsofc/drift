@@ -11,6 +11,8 @@
     previous: boolean;
     next: boolean;
     volume: number | null;
+    artwork?: string;
+    artworkKey?: string;
   };
   type Action = 'play' | 'pause' | 'previous' | 'next' | 'volume';
 
@@ -25,36 +27,68 @@
   let volumeDraft: number | null = null;
   let error = '';
   let revision = 0;
+  let failedArtwork = '';
+  let trackChange: { previous: Playback; until: number } | null = null;
+  let refreshNow = () => {};
   let trigger: HTMLButtonElement;
   let player: HTMLDivElement;
+  $: cover = trackChange?.previous.artwork === playback?.artwork &&
+    (trackChange?.previous.title !== playback?.title || trackChange?.previous.artist !== playback?.artist)
+    ? undefined : playback?.artwork;
 
   onMount(() => {
     let stopped = false;
+    let refreshing = false;
+    let refreshRequested = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
+      if (stopped) return;
+      if (refreshing) {
+        refreshRequested = true;
+        return;
+      }
+      refreshing = true;
       const snapshot = revision;
       if (!document.hidden && !pending) {
         try {
-          const current = playback?.source;
+          const current = playback;
+          const previous = current?.source;
           // Keep the current tab first when multiple Glyph tabs are playing.
-          const ordered = current?.kind === 'web' && tabIds.includes(current.id)
-            ? [current.id, ...tabIds.filter(id => id !== current.id)] : tabIds;
-          const next = await invoke<Playback | null>('glyph_now_playing', { tabIds: ordered, previous: current });
+          const ordered = previous?.kind === 'web' && tabIds.includes(previous.id)
+            ? [previous.id, ...tabIds.filter(id => id !== previous.id)] : tabIds;
+          const knownArtwork = current?.artwork ? current.artworkKey ?? null : null;
+          const next = await invoke<Playback | null>('glyph_now_playing', { tabIds: ordered, previous, knownArtwork });
           if (stopped) return;
           if (snapshot === revision) {
-            if (current?.id !== next?.source.id || current?.kind !== next?.source.kind) {
+            const sameSource = previous?.id === next?.source.id && previous?.kind === next?.source.kind;
+            if (!sameSource) {
               volumeDraft = null;
               error = '';
             }
-            playback = next;
-            if (!next) expanded = false;
+            if (next && sameSource && knownArtwork && next.artworkKey === knownArtwork && !next.artwork) {
+              next.artwork = current?.artwork;
+            }
+            if (trackChange && (performance.now() >= trackChange.until ||
+                (next?.artwork && next.artwork !== trackChange.previous.artwork))) {
+              trackChange = null;
+            }
+            if (next || !trackChange) {
+              playback = next;
+              if (!next) expanded = false;
+            }
           }
         } catch {
-          if (!stopped && snapshot === revision) playback = null;
+          if (!stopped && snapshot === revision && (!trackChange || performance.now() >= trackChange.until)) {
+            trackChange = null;
+            playback = null;
+          }
         }
       }
-      if (!stopped) timer = setTimeout(refresh, 650);
+      refreshing = false;
+      if (!stopped) timer = setTimeout(refresh, refreshRequested ? 0 : 650);
+      refreshRequested = false;
     }
+    refreshNow = () => { clearTimeout(timer); void refresh(); };
     void refresh();
     return () => { stopped = true; queuedVolume = undefined; clearTimeout(timer); };
   });
@@ -68,8 +102,11 @@
     revision++;
     pending = true;
     error = '';
+    const current = playback;
+    const changesTrack = action === 'previous' || action === 'next';
     try {
-      await invoke('glyph_control', { source: playback.source, action, volume });
+      await invoke('glyph_control', { source: current.source, action, volume });
+      if (changesTrack) trackChange = { previous: current, until: performance.now() + 2500 };
       if (volume !== undefined) playback = { ...playback, volume };
       if (action === 'play' || action === 'pause') playback = { ...playback, playing: action === 'play' };
     } catch {
@@ -80,6 +117,7 @@
       queuedVolume = undefined;
       if (nextVolume === undefined) volumeDraft = null;
       else void control('volume', nextVolume);
+      if (changesTrack) refreshNow();
     }
   }
 
@@ -102,7 +140,14 @@
 
 {#snippet music()}
   <span class="music" aria-hidden="true">
+    {#if cover && cover !== failedArtwork}
+      {#key cover}
+        <img src={cover} alt="" draggable="false"
+          on:error={(event) => failedArtwork = event.currentTarget.getAttribute('src') ?? ''}/>
+      {/key}
+    {:else}
     <svg viewBox="0 0 24 24"><path d="M9 17V6l10-2v11M9 17c0 1.1-1.2 2-2.7 2S4 18.3 4 17.4c0-1.1 1.2-2 2.7-2S9 16 9 17Zm10-2c0 1.1-1.2 2-2.7 2S14 16.3 14 15.4c0-1.1 1.2-2 2.7-2S19 14 19 15Z"/></svg>
+    {/if}
   </span>
 {/snippet}
 
@@ -169,10 +214,19 @@
   .card .summary { height: 54px; padding-inline: 13px; }
   button { cursor: pointer; }
   button:disabled { opacity: .4; cursor: default; }
-  button:focus-visible { outline: 0; background: #41464e; }
-  button.summary:hover { background: #2b2e33; }
+  button.summary:focus-visible {
+    background: transparent;
+    color: inherit;
+    outline: none;
+  }
+  button.summary:focus-visible .chevron { color: #fff; stroke-width: 2.8; }
+  @media (forced-colors: active) {
+    button.summary:focus-visible { color: CanvasText; }
+    button.summary:focus-visible .chevron { color: Highlight; }
+  }
   svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .music { display: grid; flex: 0 0 32px; height: 32px; place-items: center; border-radius: 11px; background: #30343b; color: #cbd8f1; }
+  .music { display: grid; flex: 0 0 32px; height: 32px; place-items: center; overflow: hidden; border-radius: 11px; background: #30343b; color: #fff; }
+  .music img { width: 100%; height: 100%; object-fit: cover; }
   .track { display: grid; flex: 1; min-width: 0; gap: 1px; }
   .track strong, .track small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .track strong { font-size: 12px; font-weight: 650; }
@@ -189,7 +243,7 @@
   button:active:not(:disabled) { scale: .96; }
   .filled { fill: currentColor; }
   .volume { display: flex; align-items: center; gap: 8px; margin: 0 16px 10px; color: #b9bec5; }
-  .volume input { width: 100%; min-width: 0; height: 22px; accent-color: #bacdf0; cursor: pointer; }
+  .volume input { width: 100%; min-width: 0; height: 22px; accent-color: var(--accent, #fff); cursor: pointer; }
   .error { text-align: center; margin: 0 8px 10px; color: #e6bab2; }
   @keyframes arrive { from { opacity: 0; transform: translateY(-4px); } }
   .reduced, .reduced .details, .reduced .chevron { animation: none; transition: none; }

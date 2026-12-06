@@ -14,6 +14,10 @@ struct Playback {
     previous: bool,
     next: bool,
     volume: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artwork: Option<String>,
+    #[serde(default, rename = "artworkKey", skip_serializing_if = "Option::is_none")]
+    artwork_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -78,6 +82,7 @@ pub async fn glyph_now_playing(
     app: AppHandle,
     tab_ids: Vec<u32>,
     previous: Option<Source>,
+    known_artwork: Option<String>,
 ) -> Result<Option<NowPlaying>, String> {
     super::caller_ok(&caller)?;
     let mut paused = None;
@@ -102,13 +107,15 @@ pub async fn glyph_now_playing(
 
     #[cfg(windows)]
     if let Some(desktop) =
-        tauri::async_runtime::spawn_blocking(move || desktop::now_playing(previous.as_ref()))
+        tauri::async_runtime::spawn_blocking(move || desktop::now_playing(previous.as_ref(), known_artwork.as_deref()))
             .await
             .ok()
             .flatten()
     {
         return Ok(Some(desktop));
     }
+    #[cfg(not(windows))]
+    let _ = known_artwork;
     Ok(paused)
 }
 

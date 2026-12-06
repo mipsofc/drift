@@ -59,7 +59,7 @@ fn page_details(body: &[u8], page: &Url) -> (String, Option<Url>) {
     (title, icon)
 }
 
-fn image_data(bytes: &[u8]) -> Option<String> {
+pub(crate) fn image_data(bytes: &[u8]) -> Option<String> {
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { "image/png" }
         else if bytes.starts_with(b"\0\0\x01\0") { "image/x-icon" }
         else if bytes.starts_with(b"\xff\xd8\xff") { "image/jpeg" }

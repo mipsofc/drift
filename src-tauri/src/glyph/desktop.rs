@@ -1,11 +1,14 @@
 use super::{Action, NowPlaying, Playback, Source};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use windows::{
     core::{Interface, PWSTR},
     Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
+        GlobalSystemMediaTransportControlsSessionMediaProperties as MediaProperties,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     },
+    Storage::Streams::DataReader,
     Win32::{
         Foundation::CloseHandle,
         Media::Audio::{
@@ -112,7 +115,35 @@ fn volumes(id: &str) -> Option<Vec<ISimpleAudioVolume>> {
     }
 }
 
-pub(super) fn now_playing(previous: Option<&Source>) -> Option<NowPlaying> {
+fn read_artwork(metadata: &MediaProperties) -> Option<Vec<u8>> {
+    let stream = metadata.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+    let size = stream.Size().ok()?;
+    if !(1..=1024 * 1024).contains(&size) {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
+    if reader.LoadAsync(size as u32).ok()?.join().ok()? != size as u32 {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn artwork_update(bytes: &[u8], known_key: Option<&str>) -> (Option<String>, Option<String>) {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let key = format!("{:016x}", hasher.finish());
+    if known_key == Some(key.as_str()) {
+        return (Some(key), None);
+    }
+    match crate::shortcut_metadata::image_data(bytes) {
+        Some(image) => (Some(key), Some(image)),
+        None => (None, None),
+    }
+}
+
+pub(super) fn now_playing(previous: Option<&Source>, known_artwork: Option<&str>) -> Option<NowPlaying> {
     let _apartment = Apartment::enter()?;
     let mut paused = None;
     for (id, session) in sessions()? {
@@ -137,12 +168,19 @@ pub(super) fn now_playing(previous: Option<&Source>) -> Option<NowPlaying> {
             continue;
         }
         let controls = info.Controls().ok()?;
+        let title: String = title.chars().take(256).collect();
+        let artist: String = metadata
+            .Artist()
+            .map(|artist| artist.to_string_lossy().chars().take(256).collect())
+            .unwrap_or_default();
+        // Glyph can update the media title before updating the thumbnail.
+        let known_key = known_artwork.filter(|_| previous == Some(&source));
+        let (artwork_key, artwork) = read_artwork(&metadata)
+            .map(|bytes| artwork_update(&bytes, known_key))
+            .unwrap_or_default();
         let playback = Playback {
-            title: title.chars().take(256).collect(),
-            artist: metadata
-                .Artist()
-                .map(|artist| artist.to_string_lossy().chars().take(256).collect())
-                .unwrap_or_default(),
+            title,
+            artist,
             playing,
             previous: controls.IsPreviousEnabled().unwrap_or(false),
             next: controls.IsNextEnabled().unwrap_or(false),
@@ -151,6 +189,8 @@ pub(super) fn now_playing(previous: Option<&Source>) -> Option<NowPlaying> {
                     .iter()
                     .find_map(|v| unsafe { v.GetMasterVolume().ok().map(f64::from) })
             }),
+            artwork,
+            artwork_key,
         };
         let result = NowPlaying { source, playback };
         if playing {
@@ -159,6 +199,25 @@ pub(super) fn now_playing(previous: Option<&Source>) -> Option<NowPlaying> {
         paused = Some(result);
     }
     paused
+}
+
+#[cfg(test)]
+mod tests {
+    use super::artwork_update;
+
+    #[test]
+    fn artwork_updates_with_changed_contents_and_skips_repeats() {
+        let old = b"\xff\xd8\xffold cover";
+        let new = b"\xff\xd8\xffnew cover";
+        let (old_key, old_image) = artwork_update(old, None);
+        assert!(old_image.is_some());
+        assert_eq!(artwork_update(old, old_key.as_deref()), (old_key.clone(), None));
+
+        let (new_key, new_image) = artwork_update(new, old_key.as_deref());
+        assert_ne!(new_key, old_key);
+        assert!(new_image.is_some());
+        assert_eq!(artwork_update(b"not an image", new_key.as_deref()), (None, None));
+    }
 }
 
 pub(super) fn control(id: &str, action: Action, volume: Option<f64>) -> bool {

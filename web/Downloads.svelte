@@ -74,9 +74,9 @@
   .status, .empty { font-size: 12px; line-height: 1.45; color: var(--muted, #aab0b6); }
   .status { margin-top: 3px; font-variant-numeric: tabular-nums; }
   .empty { margin: 0; padding: 12px 16px 17px; border-top: 1px solid var(--line, #373a3f); }
-  progress { display: block; appearance: none; width: 100%; height: 4px; margin-top: 9px; border: 0; border-radius: 4px; overflow: hidden; accent-color: var(--accent, #aabacb); }
+  progress { display: block; appearance: none; width: 100%; height: 4px; margin-top: 9px; border: 0; border-radius: 4px; overflow: hidden; accent-color: var(--accent, #fff); }
   progress::-webkit-progress-bar { background: var(--raised, #303338); border-radius: 4px; }
-  progress::-webkit-progress-value { background: var(--accent, #aabacb); border-radius: 4px; }
+  progress::-webkit-progress-value { background: var(--accent, #fff); border-radius: 4px; }
   progress:indeterminate { appearance: auto; }
   header{padding:7px 9px 7px 13px}
   .close{width:26px;height:26px;transition:background-color var(--ui-motion,130ms ease-out),color var(--ui-motion,130ms ease-out)}

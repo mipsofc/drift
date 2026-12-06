@@ -11,6 +11,8 @@ import {addVisit,historyKey,readHistory,searchTerm,type HistoryEntry} from './hi
 import SiteIcon from './SiteIcon.svelte';
 import NewTabGreeting from './NewTabGreeting.svelte';
 import GlyphPlayer from './GlyphPlayer.svelte';
+import {smoothWheel} from './smooth-wheel.js';
+import Setup from './Setup.svelte';
 import {cacheFavicon,cachePageTitle,loadPageCache,pageKey,siteKey} from './page-cache';
 import appIcon from './drift-icon.png';
 import {readSession,writeSession,rememberClosed,reopenTab,nextTabId,type ClosedTab,type SessionTab as Tab} from './session';
@@ -214,18 +216,29 @@ async function loadDownloads(){
  pollingDownloads=true;
  try{downloadEntries=await invoke<DownloadEntry[]>('downloads_list');}catch{}finally{pollingDownloads=false;}
 }
-let scanSnapshot:Blob|null=null, capturePending=false;
+let scanSnapshot:{ image:Blob; width:number; height:number; left:number }|null=null, capturePending=false;
 async function scanQr(){
  if(!ready||capturePending||panel)return;
  const id=current, request=version;
  if(!native||!active.url||active.sleeping){scanSnapshot=null;openPanel('scan');return;}
+ closeTabMenu();
+ addressOpen=false;
  capturePending=true;
  try{
    await queue;
    if(current!==id||request!==version||panel)return;
+   await tick();
+   const viewport=bounds();
+   if(!viewport)throw Error('Page viewport is unavailable.');
+   await invoke('page_rect',viewport);
+   if(current!==id||request!==version||panel)return;
    const raw=await invoke<ArrayBuffer|number[]>('page_capture');
    if(current!==id||request!==version||panel)return;
-   scanSnapshot=new Blob([Array.isArray(raw)?Uint8Array.from(raw):raw],{type:'image/png'});
+   scanSnapshot={
+    image:new Blob([Array.isArray(raw)?Uint8Array.from(raw):raw],{type:'image/png'}),
+    width:viewport.width,height:viewport.height,
+    left:Math.max(0,viewport.x-surface.getBoundingClientRect().x)
+   };
    openPanel('scan');
  }catch{
    if(current===id&&request===version&&!panel){scanSnapshot=null;openPanel('scan');message='Could not capture the page. You can still choose an image.';}
@@ -553,10 +566,10 @@ function keys(e:KeyboardEvent){
 <div class="profile-actions">{@render downloadsButton()}{@render profileButton()}</div>
 {/snippet}
 
-<div class="browser" class:top={layout==='top'} class:compact={density==='compact'} class:minimal={toolbar==='minimal'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
-  {#if toolbar!=='minimal'||floatingAddress}
+<div class="browser" use:smoothWheel={reduceMotion} class:top={layout==='top'&&panel!=='welcome'} class:compact={density==='compact'&&panel!=='welcome'} class:minimal={toolbar==='minimal'&&panel!=='welcome'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
+  {#if toolbar!=='minimal'||floatingAddress||panel==='welcome'}
   <header class="chrome" inert={panel==='unpin'}>
-    {#if toolbar!=='minimal'}
+    {#if toolbar!=='minimal'||panel==='welcome'}
     <button class="wordmark" on:click={home} aria-label="Drift home" title="Drift home"><img src={appIcon} alt="" aria-hidden="true"/></button>
     {@render navigation()}
     {/if}
@@ -604,7 +617,7 @@ function keys(e:KeyboardEvent){
     {#if !native&&layout==='top'&&toolbar==='minimal'&&!floatingAddress&&(active.url||panel==='welcome')}{@render profile()}{/if}
     {#if native&&layout==='top'&&toolbar==='minimal'&&!floatingAddress}{@render caption(!!active.url||panel==='welcome')}{/if}
   </aside>
-  {#if native&&layout==='side'&&toolbar==='minimal'&&!floatingAddress}
+  {#if native&&layout==='side'&&toolbar==='minimal'&&!floatingAddress&&panel!=='welcome'}
   <div class="side-caption">{@render caption(!!active.url||panel==='welcome')}</div>
   {/if}
   {#if zoomToast}<div class="zoom-note" role="status">{zoomToast}</div>{/if}
@@ -616,7 +629,7 @@ function keys(e:KeyboardEvent){
   <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();if(tabs.find(t=>t.id===id)?.sleeping)wakeTab(id);else sleepTab(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{tabs.find(t=>t.id===spotMenu?.id)?.sleeping?'Wake tab':'Sleep tab'}</button>
 
   <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();void copyCleanLink(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect data-icon-fill="" x="8" y="8" width="11" height="11" rx="2"/><path d="M15 5H7a2 2 0 0 0-2 2v8"/></svg>Copy clean link</button>
-  {#if spotMenu.id===current}<button disabled={capturePending} on:click={()=>{closeTabMenu();void scanQr();}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><rect x="8" y="8" width="3" height="3" rx=".7" data-icon-fill=""/><path d="M15 8h1v3m-8 4h3v1m4-2v2h1"/></svg>Scan QR code</button>{/if}
+  {#if spotMenu.id===current}<button disabled={capturePending} title="Scan QR code (Ctrl+Shift+Y)" on:click={scanQr}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><rect x="8" y="8" width="3" height="3" rx=".7" data-icon-fill=""/><path d="M15 8h1v3m-8 4h3v1m4-2v2h1"/></svg>Scan QR code</button>{/if}
   {#if native&&spotMenu.id===current}
   <div class="zoom-controls" role="group" aria-label="Page zoom"><span>Zoom</span><button type="button" aria-label="Zoom out" title="Zoom out (Ctrl+-)" on:click={()=>pageZoom(-1)}>−</button><button type="button" aria-label="Reset zoom" title="Reset zoom (Ctrl+0)" on:click={()=>pageZoom(0)}>100%</button><button type="button" aria-label="Zoom in" title="Zoom in (Ctrl++)" on:click={()=>pageZoom(1)}>+</button></div>
   {/if}
@@ -624,20 +637,11 @@ function keys(e:KeyboardEvent){
 </div>
 {/if}
 
-  <main bind:this={surface} class:website={!!active.url&&panel!=='welcome'}>
+  <main bind:this={surface} class:website={!!active.url&&panel!=='welcome'} class:onboarding={panel==='welcome'}>
   {#if panel==='welcome'}
-    <section class="setup">
-      <div class="setup-panel">
-        <p class="setup-brand"><img src={appIcon} alt="" aria-hidden="true"/>Drift</p>
-        <h1>Set up Drift</h1>
-        <p class="setup-copy">Choose where your tabs live. You can change this later in Settings.</p>
-        <div class="layouts" aria-label="Tab layout">
-          <button class:chosen={layout==='side'} aria-pressed={layout==='side'} on:click={()=>layout='side'}><span class="diagram side-art" aria-hidden="true"></span>Side tabs</button>
-          <button class:chosen={layout==='top'} aria-pressed={layout==='top'} on:click={()=>layout='top'}><span class="diagram top-art" aria-hidden="true"></span>Top tabs</button>
-        </div>
-        <div class="setup-actions"><button class="primary" on:click={finish}>Continue <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button><button class="text-button" on:click={()=>{settingsSection='Shortcuts';openPanel('settings');}}>Import bookmarks</button></div>
-      </div>
-    </section>
+    <Setup bind:layout bind:engine bind:background bind:showNewTabGreeting bind:rememberHistory
+      {searchLabel} {wallpaper} {blurBackground} {finish}
+      openImport={()=>{settingsSection='Shortcuts';openPanel('settings');}} />
   {:else if !active.url}
     <section inert={panel==='unpin'} class="home scene" class:fogline={background==='wallpaper'||background==='custom'&&!wallpaper} class:plain={background==='plain'} class:blurred={blurBackground&&background!=='plain'}>
       <div class="scene-background" aria-hidden="true"><div class="scene-wallpaper">{#if background==='custom'&&wallpaper}<img src={wallpaper} alt=""/>{/if}</div></div>
@@ -716,9 +720,10 @@ function keys(e:KeyboardEvent){
   </div>
 {:else if panel==='scan'}
 <div class="main-overlay shortcut-overlay" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}} role="presentation">
-  <section class="sheet shortcut-sheet qr-sheet">
+  <section class="sheet shortcut-sheet qr-sheet" class:page-scan={!!scanSnapshot}
+    style:left={scanSnapshot ? scanSnapshot.left+'px' : undefined}>
     {#if message}<p class="capture-message" role="status">{message}</p>{/if}
-    <QrScanner snapshot={scanSnapshot} onOpen={openScannedLink} onClose={dismiss}/>
+    <QrScanner snapshot={scanSnapshot?.image??null} page={scanSnapshot} onOpen={openScannedLink} onClose={dismiss}/>
   </section>
 </div>
 {/if}
@@ -738,11 +743,11 @@ function keys(e:KeyboardEvent){
 :global(button),:global(input),:global(select){font:inherit;color:inherit}
 :global(button){cursor:pointer}
 :global(button:disabled){cursor:default;opacity:.35}
-:global(button:focus-visible),:global(input:focus-visible){outline:none;background-color:#454e59;color:#fff}
+:global(button:focus-visible),:global(input:focus-visible){outline:none;background-color:#444;color:#fff}
 :global(::-webkit-scrollbar){width:10px;height:10px}
 :global(::-webkit-scrollbar-thumb){background:#3a3d42;border:3px solid transparent;background-clip:content-box;border-radius:6px}
 :global(::-webkit-scrollbar-track){background:transparent}
-.browser{user-select:none;--bg:#15171a;--surface:#1c1e22;--surface-2:#25282d;--line:#30343a;--line-soft:#272a2f;--ink:#edf0f3;--muted:#a0a6ae;--accent:#91b5cf;display:grid;grid-template-columns:200px minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}
+.browser{user-select:none;--bg:#15171a;--surface:#1c1e22;--surface-2:#25282d;--line:#30343a;--line-soft:#272a2f;--ink:#edf0f3;--muted:#a0a6ae;--accent:#fff;display:grid;grid-template-columns:200px minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}
 .browser.top{grid-template-columns:minmax(0,1fr);grid-template-rows:44px 38px minmax(0,1fr)}
 .browser.compact{grid-template-rows:38px minmax(0,1fr)}
 .browser.top.compact{grid-template-rows:38px 34px minmax(0,1fr)}
@@ -794,30 +799,14 @@ function keys(e:KeyboardEvent){
 .top .new-top{margin-top:0}
 main{position:relative;min-height:0;min-width:0;overflow:auto;background:var(--bg)}
 main.website{overflow:hidden}
-.setup{min-height:100%;display:grid;place-items:center;padding:32px}
-.setup-panel{width:min(100%,432px);background:#191b1e;border:1px solid var(--line);border-radius:7px;padding:28px}
-.setup-brand{display:flex;align-items:center;gap:7px;color:#8f949c;font-size:12px;margin:0 0 18px}
-.setup-brand img{width:19px;height:16px;color:var(--accent)}
-.setup h1{font:600 22px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif;letter-spacing:-.015em;margin:0 0 7px}
-.setup-copy{color:var(--muted);font-size:12.5px;margin:0 0 20px;max-width:38ch}
-.layouts{display:flex;gap:6px;margin:0 0 22px}
-.layouts button{flex:1;display:flex;flex-direction:column;align-items:center;gap:8px;border:1px solid var(--line);border-radius:5px;padding:10px 8px;background:#1e2024;color:#c4c8cf;font-size:12px;transition:border-color .12s,background-color .12s}
-.layouts button:hover{background:#23252a}
-.layouts button.chosen{border-color:#64798a;background:#252a2f;color:#e8ecef}
-.diagram{display:block;width:34px;height:22px;border:1px solid currentColor;border-radius:2px;position:relative;color:#8e949c}
-.diagram::after{content:"";position:absolute;inset:0 auto 0 8px;border-left:1px solid currentColor}
-.diagram.top-art::after{inset:6px 0 auto;border-left:0;border-top:1px solid currentColor}
-.setup-actions{display:flex;align-items:center;gap:10px}
-.primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:30px;padding:0 12px;background:var(--accent);color:#12171c;border:1px solid transparent;border-radius:5px;font-weight:600;font-size:12.5px;transition:filter .12s}
-.primary:hover{filter:brightness(1.06)}
-.primary .icon{width:14px;height:14px}
+main.onboarding{grid-column:1/-1;grid-row:2;z-index:1;margin-inline:8px;container-type:inline-size}
 .text-button{display:inline-flex;align-items:center;gap:6px;color:#a8adb5;padding:5px 7px;font-size:12.5px;transition:color .12s}
 .text-button:hover{color:#e6e8eb}
 .text-button .icon{width:14px;height:14px}
 .home{display:grid;align-items:start;justify-items:center;min-height:100%;padding:clamp(72px,17vh,160px) 28px 40px}
 .home-inner{width:min(100%,520px)}
 .home-search{display:flex;align-items:center;height:44px;background:#1b1d21;border:1px solid #454a52;border-radius:7px;padding:0 5px 0 13px;transition:border-color .12s,background-color .12s}
-.home-search:focus-within{border-color:#5a6a78}
+.home-search:focus-within{border-color:var(--accent)}
 .home-search>svg{opacity:.6;flex:none}
 .home-search input{min-width:0;flex:1;background:none;border:0;outline:none;height:42px;font-size:13px;padding:0 10px}
 .home-search input::placeholder{color:#8f949c}
@@ -862,7 +851,7 @@ main.website{overflow:hidden}
 .notice .text-button:hover{color:#fff}
 .home.scene{position:relative;isolation:isolate;background:#191b1e;color:#eef0f3;align-items:start}
 .scene.plain{background:#131416}
-.scene.fogline{background:#2a3b47}
+.scene.fogline{background:var(--canvas)}
 .scene.fogline .scene-wallpaper{background:url('./courtyard.png') center/cover no-repeat}
 .scene-background{position:absolute;z-index:-1;inset:0;pointer-events:none;background:rgba(10,12,15,.28)}
 .scene-background::after{content:"";position:absolute;inset:0;background:rgba(11,13,16,.28)}
@@ -881,7 +870,7 @@ main.website{overflow:hidden}
 .scene .pin-main,.scene .quick-add{color:#e4e7eb}
 .scene .pin-main b{background:rgba(24,27,32,.82);border-color:rgba(255,255,255,.09);color:#eff2f5}
 .scene .pin-main:hover b{background:rgba(39,43,50,.9);border-color:rgba(255,255,255,.16)}
-@media(max-width:680px){.browser{grid-template-columns:160px minmax(0,1fr)}.chrome{gap:4px;padding:0 6px}.wordmark{width:28px}.navigation button{width:26px}.home{padding-left:18px;padding-right:18px}.setup-panel{padding:22px}.sheet{width:calc(100% - 30px)}}
+@media(max-width:680px){.browser{grid-template-columns:160px minmax(0,1fr)}.chrome{gap:4px;padding:0 6px}.wordmark{width:28px}.navigation button{width:26px}.home{padding-left:18px;padding-right:18px}.sheet{width:calc(100% - 30px)}}
 @media (prefers-reduced-motion:reduce){:global(*){transition:none!important;animation:none!important;scroll-behavior:auto}}
 .browser.reduce-motion :global(*){transition:none!important;animation:none!important;scroll-behavior:auto}
 
@@ -931,18 +920,7 @@ main{background:var(--canvas);margin:0 8px 8px 0;border-radius:var(--radius-pane
 .scene .home-options{top:13px;right:13px;width:32px;height:32px;border-radius:8px;background:#24272b;color:var(--ink);opacity:1}
 .scene .home-options:hover{background:#373a3f}
 .scene .home-options .icon{width:17px;height:17px}
-.setup{background:var(--canvas)}
-.setup-panel{width:min(100%,420px);background:transparent;border:0;padding:12px 0}
-.setup-brand{margin:0 0 20px;color:var(--ink);font-size:15px;font-weight:600}
-.setup h1{font-size:30px;letter-spacing:-.03em;margin-bottom:8px}
-.setup-copy{font-size:13px;margin-bottom:22px}
-.layouts{gap:10px}
-.layouts button{align-items:flex-start;gap:11px;padding:12px;background:var(--control);border-color:transparent;border-radius:10px;font-size:13px}
-.layouts button.chosen{border-color:var(--accent);background:var(--raised);color:var(--ink)}
-.layouts button.chosen .diagram{color:var(--accent)}
-.diagram{width:42px;height:28px;border-radius:4px}
-.setup-actions,.shortcut-form{gap:12px}
-.primary,.create-button{height:34px;border:0;border-radius:8px;background:var(--accent);color:#14181b}
+.create-button{height:34px;border:0;border-radius:8px;background:var(--accent);color:#14181b}
 .create-button:hover{background:var(--accent);filter:brightness(1.06)}
 .shortcut-sheet{max-width:390px;border-radius:14px;border:0;background:#222427;padding:22px 16px 16px}
 .add-shortcut-sheet{padding-top:14px}
@@ -961,6 +939,8 @@ main{background:var(--canvas);margin:0 8px 8px 0;border-radius:var(--radius-pane
 .create-button{width:auto;min-width:88px;align-self:flex-end;padding:0 14px}
 .notice{background:var(--control);border-color:var(--edge)}
 @media(max-width:820px){.browser:not(.top){grid-template-columns:150px minmax(0,1fr)}}
+.browser:has(>main.onboarding){grid-template-columns:minmax(0,1fr)}
+.browser:has(>main.onboarding)>.tab-zone{display:none}
 
 .navigation button{color:#bdc1c6}
 .home-inner{width:min(100%,450px)}
@@ -1000,7 +980,7 @@ main.website .settings-sheet{box-shadow:none;animation:drift-panel-cover 180ms v
 .tab.active .tab-icon{background:transparent;color:var(--accent)}
 .chrome button,.rail-head button,.new-top{transition:background-color 130ms ease-out,color 130ms ease-out,transform 150ms var(--drift-ease)}
 .chrome button:not(:disabled):active,.new-top:active,.rail-head button:active{transform:scale(.94)}
-.home-inner,.setup-panel{animation:drift-reveal 200ms var(--drift-ease) both}
+.home-inner{animation:drift-reveal 200ms var(--drift-ease) both}
 .scene .pin-main b{transition:background-color 140ms ease-out,border-color 140ms ease-out,transform 160ms var(--drift-ease)}
 .scene .pin-main:active b{transform:scale(.93)}
 .notice{animation:drift-reveal 170ms var(--drift-ease) both}
@@ -1062,7 +1042,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 
 .browser{padding-block-start:7px}
 .browser.minimal.top:not(.address-open){padding-block-start:2px}
-.wordmark img,.setup-brand img{object-fit:contain;aspect-ratio:1;height:auto;display:block}
+.wordmark img{object-fit:contain;aspect-ratio:1;height:auto;display:block}
 
 .profile-actions{display:flex;align-items:center;gap:5px;flex:none}
 .browser.minimal.top .tab-zone .profile-actions{margin-left:auto}
@@ -1099,7 +1079,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .browser:not(.native-frame).minimal.top .tab-zone .profile-actions,.browser.minimal.top.address-open .tab-zone .profile-actions{margin-left:auto}
 .browser.minimal.top .tab-zone .caption-drag,.side-caption .caption-drag{flex:1}
 .side-caption{position:absolute;z-index:2;top:7px;left:178px;right:10px;height:31px;display:flex;align-items:center}
-.browser.native-frame.minimal:not(.top):not(.address-open) main{margin-top:31px}
+.browser.native-frame.minimal:not(.top):not(.address-open) main:not(.onboarding){margin-top:31px}
 .wallpaper-actions{position:absolute;inset:13px 13px auto auto;z-index:1;display:grid;gap:6px}
 .wallpaper-actions button,.scene .wallpaper-actions .home-options{position:static;width:32px;height:32px;display:grid;place-items:center;padding:0;border:0;border-radius:8px;background:#24272b;color:var(--ink)}
 .wallpaper-actions .profile-button{border-radius:50%}
@@ -1200,7 +1180,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .scene .home-options:hover,.scene .wallpaper-actions button:hover,.scene .wallpaper-actions .downloads-button[aria-expanded=true]{background:#3b3e43;color:var(--ink)}
 .scene .home-options .icon,.scene .wallpaper-actions .icon{width:16px;height:16px}
 .settings-sheet,main.website .settings-sheet{box-shadow:none;border-radius:var(--radius-panel)}
-.sheet-head h1,.setup h1{font-size:21px;letter-spacing:-.02em}
+.sheet-head h1{font-size:21px;letter-spacing:-.02em}
 .downloads-sheet,.tab-menu{background:var(--panel);border:1px solid var(--edge)}
 .shortcut-overlay .shortcut-sheet{background:var(--panel);border:0;box-shadow:none;border-radius:var(--radius-panel)}
 .shortcut-preview{padding:5px 0;background:transparent;margin-bottom:2px}
@@ -1214,6 +1194,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 @media(forced-colors:active){.address:focus-within,.scene .home-search:focus-within,:global(button:focus-visible),:global(input:focus-visible){forced-color-adjust:none;background:Highlight;color:HighlightText}}
 
 .shortcut-overlay .qr-sheet{max-width:690px;width:min(690px,calc(100% - 24px));padding:0;overscroll-behavior:contain;animation:drift-panel-cover 150ms ease-out both}
+.shortcut-overlay .qr-sheet.page-scan{position:absolute;inset:0 0 0 auto;width:auto;max-width:none;max-height:none;overflow:hidden;border-radius:inherit;animation:none}
 .capture-message{padding:10px 18px 0;margin:0;font-size:12px}
 .zoom-controls{display:flex;align-items:center;gap:4px;margin:3px 2px 0;padding-top:5px;border-top:1px solid var(--edge);color:var(--muted);font-size:12px}
 .zoom-controls span{margin-inline:6px auto}

@@ -356,7 +356,7 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
 .option-text strong {font-size:12px;font-weight:600}
 .option-text>span,.setting-line small {color:var(--settings-muted);font-size:11.5px;line-height:1.35}
 .sample {display:block;height:43px;border-radius:4px;overflow:hidden;background:#323840}
-.sample.wallpaper {background:#22353f url('./courtyard.png') center/cover}
+.sample.wallpaper {background:#242424 url('./courtyard.png') center/cover}
 .sample.plain {background:#121417}
 .sample img,.banner img,.avatar img {width:100%;height:100%;object-fit:cover;display:block}
 .choice-mark {

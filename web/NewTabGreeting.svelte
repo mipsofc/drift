@@ -2,6 +2,7 @@
   import {onMount} from 'svelte';
 
   export let enabled = true;
+  export let preview = false;
 
   const dateFormat = new Intl.DateTimeFormat(undefined, {weekday:'long', day:'numeric', month:'long'});
   const timeFormat = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
@@ -28,9 +29,9 @@
   });
 </script>
 
-<div class="greeting">
+<div class="greeting" class:preview>
   {#if enabled}<time datetime={now.toISOString()}>{dateFormat.format(now)} · {timeFormat.format(now)}</time>{/if}
-  <h1>{enabled ? greeting : 'Drift'}</h1>
+  <svelte:element this={preview ? 'p' : 'h1'} class="title">{enabled ? greeting : 'Drift'}</svelte:element>
 </div>
 
 <style>
@@ -49,9 +50,10 @@
     font-size: .8125rem;
     font-variant-numeric: tabular-nums;
   }
-  h1 {
+  .title {
     margin: 0;
     font: 600 1.6875rem/1.15 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
     letter-spacing: -.025em;
   }
+  .preview .title { font-size: clamp(1rem, 2.3vw, 1.5rem); }
 </style>

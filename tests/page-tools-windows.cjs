@@ -82,8 +82,9 @@ async function main(){
    return true;
   },'Could not activate '+label,label);
  };
- const scan=async()=>{
-  await menu('Scan QR code');
+ const scan=async(shortcut=false)=>{
+  if(shortcut) await shell.run(()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Y',ctrlKey:true,shiftKey:true,cancelable:true})));
+  else await menu('Scan QR code');
   await expect(()=>document.querySelector('.qr-sheet img')?.naturalWidth>0,'Missing live page capture');
  };
  const whole=()=>shell.run(()=>[...document.querySelectorAll('.qr-sheet button')].find(b=>b.textContent==='Scan whole image').click());
@@ -117,17 +118,27 @@ async function main(){
  await until(()=>initial.run(before=>devicePixelRatio>before,originalDpr),'Zoom did not enlarge the live page');
  await shell.run(()=>window.dispatchEvent(new CustomEvent('drift-shortcut',{detail:'zoom-reset'})));
  await until(()=>initial.run(before=>Math.abs(devicePixelRatio-before)<.02,originalDpr),'Zoom reset did not restore scale');
- await scan();
- await shell.run(async()=>{await Promise.all(document.querySelector('.qr-sheet').getAnimations().map(a=>a.finished.catch(()=>{})));});
+ const viewport=await shell.run(()=>{const r=document.querySelector('main').getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,height:r.height};});
+ await scan(true);
+ const scanImage=await shell.run(()=>{const r=document.querySelector('.qr-sheet img').getBoundingClientRect();return {left:r.left,top:r.top,width:r.width,height:r.height};});
+ for(const key of Object.keys(viewport))assert.ok(Math.abs(viewport[key]-scanImage[key])<=2,'Page scan changed viewport '+key);
  for(const [type,mx,my] of [['mouseMoved',.70,.59],['mousePressed',.70,.59],['mouseMoved',.02,.02],['mouseReleased',.02,.02]]){
   const coords=await shell.run((x,y)=>{const r=document.querySelector('.qr-sheet img').getBoundingClientRect();return [r.x+r.width*x,r.y+r.height*y]},mx,my);
   await shell.call('Input.dispatchMouseEvent',{type,x:coords[0],y:coords[1],button:type==='mouseMoved'?'none':'left',buttons:type==='mousePressed'||type==='mouseMoved'&&mx===.02?1:0,clickCount:1});
  }
  assert.equal(await until(result,'Drag selection failed to decode live HTTPS QR'),'https://example.com/drift?test=1');
  assert.equal(await openButton(),true);
+ assert.ok(await shell.run(()=>document.querySelector('.qr-sheet .result').getBoundingClientRect().top>=document.querySelector('.qr-sheet .selection').getBoundingClientRect().bottom),'QR result was not shown below the selection');
  assert.equal((await targets()).filter(x=>x.url.startsWith('https://example.com/drift')).length,0,'QR navigated automatically');
- await dismiss();
+ await shell.run(()=>[...document.querySelectorAll('.qr-sheet button')].find(b=>b.textContent==="Don't open").click());
+ await expect(()=>!document.querySelector('.qr-sheet'),'Declining did not close the scanner');
+ assert.equal((await targets()).filter(x=>x.url.startsWith('https://example.com/drift')).length,0,'Declining opened the QR link');
  assert.equal(await initial.run(()=>window.driftQaMarker),42,'Capture reloaded the active tab');
+ await scan(true);
+ await whole();
+ await until(result,'Second scan did not show the URL');
+ await shell.run(()=>document.querySelector('.qr-sheet button.open').click());
+ await expect(url=>document.querySelector('.address input')?.value===url,'Accepting did not open the decoded URL','https://example.com/drift?test=1');
  await go(address+'/non-web');
  await target(x=>x.url===address+'/non-web','Non-web QR fixture failed');
  await scan();await whole();

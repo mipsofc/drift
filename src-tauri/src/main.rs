@@ -207,6 +207,7 @@ fn page_clip(page:&Webview, radius:f64, clip:Option<PanelClip>) -> tauri::Result
         fn DeleteObject(obj:Handle)->i32;
     }
     let scale=page.window().scale_factor()?;
+    page_tools::set_menu_blur(page, clip.is_some());
     page.with_webview(move |platform| unsafe {
         let mut parent=Default::default();
         if platform.controller().ParentWindow(&mut parent).is_err(){return;}
@@ -319,6 +320,19 @@ async fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,muted:bool
                 titles.insert(page.label().to_owned(),(url,title.chars().take(256).collect()));
             }
         });
+    #[cfg(windows)]
+    let settings = settings.on_page_load(|page, load| {
+        if load.event() != tauri::webview::PageLoadEvent::Finished {
+            return;
+        }
+        let app = page.app_handle();
+        let visible = [active_page(app), companion_page(app)].into_iter().flatten()
+            .any(|view| view.label() == page.label());
+        let blurred = visible && page.state::<PageGeometry>().0.lock().ok().is_some_and(|geometry| {
+            !geometry.fullscreen && geometry.normal.is_some_and(|(_, _, clip)| clip.is_some())
+        });
+        page_tools::set_menu_blur(&page, blurred);
+    });
     let page=chrome.add_child(settings,b.position,b.size).map_err(err)?;
     #[cfg(windows)]
     { favicons::watch(&page); watch_fullscreen(&page).map_err(err)?; watch_shortcuts(&page,id).map_err(err)?; downloads::watch_downloads(&page).map_err(err)?; page_clip(&page,viewport_radius,clip).map_err(err)?; }

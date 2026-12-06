@@ -5,7 +5,7 @@ Drift is a quiet, dark desktop browser. Use Helium, Firefox, and Linear as refer
 ## Visual foundations
 
 - Use the system typography already in Drift. On Windows, prefer Segoe UI Variable or Segoe UI. Keep body text compact and readable and use weight and spacing to establish hierarchy.
-- Use neutral charcoal surfaces. Current anchors are frame `#202225`, canvas `#17191b`, control `#282b2f`, and raised `#303338`. Text is `#eff0f2`, with `#aaafb6` for secondary text. Use color sparingly. Use a single restrained Drift blue for occasional emphasis and neutral fills for everyday selection and focus.
+- Use neutral charcoal surfaces. Current anchors are frame `#202225`, canvas `#17191b`, control `#282b2f`, and raised `#303338`. Text is `#eff0f2`, with `#aaafb6` for secondary text. Use white for primary actions and control accents, with neutral fills for everyday selection and focus.
 - Use shared radii. Controls and input fields use `--radius-control` (8 px). Dialogs and the content viewport use `--radius-panel` (13 px). Icon cells can be tighter. Reserve circular shapes for avatars, swatches, and other controls whose function calls for them.
 - Use changes in surface color for separation and keyboard focus. Avoid visible outlines, rings, and box borders on controls or dialogs. Use quiet dividers where a list benefits from them. Avoid gradients, glass, decoration, and gratuitous shadows.
 - Use Drift’s custom controls and in-app dialogs with semantic buttons, labels, and accessible names. File selection may use the operating system’s picker when required.
@@ -24,6 +24,10 @@ Drift is a quiet, dark desktop browser. Use Helium, Firefox, and Linear as refer
 - Shortcuts and the icon-only add control are 36 px tall. Use a 21 px favicon slot and a centered 18 px plus. Give plus-only buttons a tooltip and an accessible name. Show actual favicons directly on the shortcut surface, with no separate tile behind the image.
 - After a brief hover, crossfade the favicon into the remove control in the same slot. Also reveal removal on keyboard focus. Do not reserve space for a trailing delete control. Confirm removals in an in-app dialog before applying them.
 - In Add shortcut, ask for the website address first. Try the page title and favicon automatically. Mark the name optional, leave the name field editable, and allow custom artwork. Prefer an explicit name and custom icon if supplied. Fall back to a readable hostname and a letter if metadata is unavailable. Keep the dialog and its fields borderless.
+
+## First-run setup
+
+- Let users start browsing with the defaults or choose their tab position, search engine, new-tab background, greeting, and history preference in one screen. Reflect appearance and search changes in the new-tab preview. Keep bookmark import available from setup.
 
 ## Settings, history, and feedback
 
