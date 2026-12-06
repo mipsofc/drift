@@ -20,6 +20,7 @@
     "allow-page-state",
     "allow-shortcut-metadata",
     "allow-page-capture","allow-page-zoom",
+    "allow-page-set-muted",
     "allow-import-bookmarks","allow-drift-update-info","allow-downloads-list","updater:allow-check","updater:allow-download-and-install","core:resources:allow-close"
   ]
 }

@@ -66,3 +66,38 @@ pub async fn zoom(page: tauri::Webview, change:i8) -> Result<u32,String> {
         .map_err(|_| "Could not change page zoom.")?)
         .await.map_err(|_| "Could not change page zoom.")?
 }
+pub async fn set_muted(page: tauri::Webview, muted: bool) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        use std::{sync::mpsc, time::Duration};
+        let (tx, rx) = mpsc::channel();
+        page.with_webview(move |platform| {
+            #[cfg(windows)]
+            let result = {
+                use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+                use windows_core::Interface;
+                unsafe {
+                    platform.controller().CoreWebView2()
+                        .and_then(|core| core.cast::<ICoreWebView2_8>())
+                        .and_then(|audio| audio.SetIsMuted(muted))
+                }.map_err(|_| "Could not change this tab's audio.")
+            };
+            #[cfg(target_os = "linux")]
+            let result = {
+                use webkit2gtk::prelude::WebViewExt;
+                platform.inner().set_is_muted(muted);
+                Ok(())
+            };
+            let _ = tx.send(result);
+        }).map_err(|_| "The page is no longer available.")?;
+        tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(2)))
+            .await.map_err(|_| "Could not change this tab's audio.")?
+            .map_err(|_| "Could not change this tab's audio.")?
+            .map_err(str::to_owned)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (page, muted);
+        Err("Tab muting is unavailable on this platform.".into())
+    }
+}

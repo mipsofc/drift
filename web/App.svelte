@@ -16,6 +16,7 @@ type Pin={url:string;title:string;folder?:string[];icon?:string;defaultIcon?:str
 type PinMetadata={title:string;icon:string};
 type Layout='side'|'top';
 const native=typeof window!=='undefined'&&'__TAURI_INTERNALS__' in window;
+const canMute=native&&/Win|Linux/i.test(navigator.platform);
 const chromeWindow=native?getCurrentWindow():null;
 let maximized=false;
 function refreshCaption(){if(chromeWindow)void chromeWindow.isMaximized().then(value=>{maximized=value;}).catch(()=>{});}
@@ -156,7 +157,7 @@ function bounds(id=current){
      viewportRadius,clip:s?{x:s.x-x,y:s.y-y,width:s.width,height:s.height,radius}:null};
  }
  const side=split?.[1]===id?1:0, mate=split?.includes(id)?tabs.find(t=>t.id===split?.[1-side]):undefined;
- return {...slot(side),companion:mate?.url?{...slot(1-side),tabId:mate.id,address:mate.url,navigate:pendingNavigation.get(mate.id)===mate.url}:null};
+ return {...slot(side),companion:mate?.url?{...slot(1-side),tabId:mate.id,address:mate.url,navigate:pendingNavigation.get(mate.id)===mate.url,muted:canMute&&!!mate.muted}:null};
 }
 function updateGeometry(){
  cancelAnimationFrame(geometryFrame);
@@ -168,8 +169,13 @@ function showTabMenu(e:MouseEvent|KeyboardEvent,tab:Tab){
  e.preventDefault();
  if(!tab.url||!ready||panel)return;
  const r=(e.currentTarget as HTMLElement).getBoundingClientRect();
- spotMenu={id:tab.id,x:Math.max(8,Math.min(window.innerWidth-228,e instanceof MouseEvent?e.clientX:r.left)),y:Math.max(8,Math.min(window.innerHeight-192,e instanceof MouseEvent?e.clientY:r.bottom))};
- void tick().then(()=>{focusOverlay(tabMenu);updateGeometry();});
+ const menu={id:tab.id,x:Math.max(8,Math.min(window.innerWidth-228,e instanceof MouseEvent?e.clientX:r.left)),y:Math.max(8,e instanceof MouseEvent?e.clientY:r.bottom)};
+ spotMenu=menu;
+ void tick().then(()=>{
+   if(spotMenu!==menu||!tabMenu)return;
+   spotMenu={...menu,y:Math.max(8,Math.min(menu.y,window.innerHeight-tabMenu.offsetHeight-8))};
+   focusOverlay(tabMenu);updateGeometry();
+ });
 }
 function applySplit(id:number){
  if(split?.includes(id)){clearSplit();sync(active.url);return;}
@@ -250,6 +256,18 @@ function observeSheet(node:HTMLElement){
 function report(e:unknown){message=typeof e==='string'?e:e instanceof Error?e.message:'The page could not be opened.';}
 function replaceTab(id:number,change:Partial<Tab>){tabs=tabs.map(t=>t.id===id?{...t,...change}:t);}
 
+function toggleTabMute(id:number){
+ closeTabMenu();
+ if(!canMute)return;
+ queue=queue.catch(()=>{}).then(async()=>{
+   const tab=tabs.find(t=>t.id===id);
+   if(!tab?.url)return;
+   const muted=!tab.muted;
+   await invoke('page_set_muted',{tabId:id,muted});
+   if(tabs.find(t=>t.id===id)?.url)replaceTab(id,{muted:muted?true:undefined});
+ }).catch(report);
+}
+
 const pendingNavigation=new Map<number,string>();
 function sync(addr='',id=current){
  const v=++version;busy=true;
@@ -260,7 +278,7 @@ function sync(addr='',id=current){
      const size=bounds(id);
      if(addr&&size&&!tabs.find(t=>t.id===id)?.sleeping){
        const navigate=pendingNavigation.get(id)===addr;
-       await invoke('page_show',{address:addr,tabId:id,navigate,...size});
+       await invoke('page_show',{address:addr,tabId:id,navigate,muted:canMute&&!!tabs.find(t=>t.id===id)?.muted,...size});
        await invoke('page_rect',size);
        const mate=size.companion;if(mate?.navigate&&pendingNavigation.get(mate.tabId)===mate.address)pendingNavigation.delete(mate.tabId);
        if(navigate&&pendingNavigation.get(id)===addr)pendingNavigation.delete(id);
@@ -322,7 +340,7 @@ function openHistoryEntry(url:string){
 function go(text:string){const u=target(text);if(!u){if(text.trim())message='Enter an HTTP or HTTPS address, or search the web.';return;}
  scanSnapshot=null;panel='';message='';query='';addressOpen=false;address=u;recordVisit(u);pendingNavigation.set(current,u);replaceTab(current,{url:u,title:pageTitles.get(pageKey(u))||host(u),sleeping:undefined});sync(u);
 }
-function home(){scanSnapshot=null;clearSplit();dropPage(current);panel='';message='';address='';replaceTab(current,{url:'',title:'New tab',sleeping:undefined});sync();}
+function home(){scanSnapshot=null;clearSplit();dropPage(current);panel='';message='';address='';replaceTab(current,{url:'',title:'New tab',sleeping:undefined,muted:undefined});sync();}
 function openPanel(name:string){
  spotMenu=null;if(name!=='scan')scanSnapshot=null;if(name==='pin'){pinFormVersion++;pinSaving=false;pinTitle='';pinUrl='';pinIcon='';pinDetails=undefined;}if(name==='downloads')placeDownloads();
  panel=name;message='';sync((name==='settings'||name==='downloads')&&ready?active.url:'');
@@ -501,6 +519,12 @@ function keys(e:KeyboardEvent){
 {#snippet searchGlyph()}
   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-fill="" cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
 {/snippet}
+{#snippet speakerGlyph(muted:boolean)}
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+    <path data-icon-fill="" d="M3 9h4l5-4v14l-5-4H3z"/>
+    {#if muted}<path d="m16 9 6 6m0-6-6 6"/>{:else}<path d="M16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>{/if}
+  </svg>
+{/snippet}
 {#snippet addressField()}
   <form class="address" on:submit|preventDefault={()=>go(address)}>{@render searchGlyph()}<input aria-label="Address and search" placeholder="Search or enter an address" bind:value={address} bind:this={field}/><button type="button" class="pin-current" title="Pin this page" aria-label="Pin this page" disabled={!active.url||!!panel||pins.some(p=>p.url===active.url)} on:click={pinCurrent}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M12 3l2.7 5.45 6.02.88-4.36 4.24 1.03 5.99L12 16.73l-5.39 2.83 1.03-5.99L3.28 9.33l6.02-.88z"/></svg></button></form>
 {/snippet}
@@ -553,7 +577,23 @@ function keys(e:KeyboardEvent){
     {#if inlineAddressMode&&layout==='top'}
       <div class="inline-address-slot" class:shown={inlineAddress} inert={!inlineAddress}>{@render addressField()}</div>
     {/if}
-    <div class="tabs">{#each tabs as tab (tab.id)}<div class="tab" class:active={current===tab.id} class:sleeping={!!tab.sleeping}><button class="tab-title" on:contextmenu={(e)=>showTabMenu(e,tab)} on:keydown={(e)=>{if(e.key==="ContextMenu"||(e.shiftKey&&e.key==="F10"))showTabMenu(e,tab);}} on:auxclick={(e)=>middleTab(e,tab.id)} on:mousedown={(e)=>{if(e.button===1)e.preventDefault();}} aria-current={current===tab.id?'page':undefined} title={tab.sleeping?tab.title+' (asleep)':tab.title} on:click={()=>selectTab(tab)}><span class="tab-icon" aria-hidden="true">{#if tab.url&&pageIcons.has(siteKey(tab.url))}<SiteIcon url={tab.url} icon={pageIcons.get(siteKey(tab.url))}/>{:else if tab.sleeping}<svg class="icon" viewBox="0 0 24 24"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{:else if tab.url}<SiteIcon url={tab.url}/>{:else}<img class="tab-brand-icon" src={appIcon} alt="" draggable="false"/>{/if}</span><span>{tab.title}</span></button><button class="close" aria-label={'Close '+tab.title} on:click={()=>closeTab(tab.id)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>{/each}</div>
+    <div class="tabs">
+      {#each tabs as tab (tab.id)}
+        <div class="tab" class:active={current===tab.id} class:sleeping={!!tab.sleeping}>
+          <button class="tab-title" on:contextmenu={(e)=>showTabMenu(e,tab)} on:keydown={(e)=>{if(e.key==="ContextMenu"||(e.shiftKey&&e.key==="F10"))showTabMenu(e,tab);}} on:auxclick={(e)=>middleTab(e,tab.id)} on:mousedown={(e)=>{if(e.button===1)e.preventDefault();}} aria-current={current===tab.id?'page':undefined} aria-label={canMute&&tab.muted?tab.title+' (muted)':undefined} title={tab.title+(tab.sleeping?' (asleep)':'')+(canMute&&tab.muted?' (muted)':'')} on:click={()=>selectTab(tab)}>
+            <span class="tab-icon" aria-hidden="true">
+              {#if tab.url&&pageIcons.has(siteKey(tab.url))}<SiteIcon url={tab.url} icon={pageIcons.get(siteKey(tab.url))}/>
+              {:else if tab.sleeping}<svg class="icon" viewBox="0 0 24 24"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>
+              {:else if tab.url}<SiteIcon url={tab.url}/>
+              {:else}<img class="tab-brand-icon" src={appIcon} alt="" draggable="false"/>{/if}
+            </span>
+            {#if canMute&&tab.muted}<span class="tab-muted" aria-hidden="true">{@render speakerGlyph(true)}</span>{/if}
+            <span>{tab.title}</span>
+          </button>
+          <button class="close" aria-label={'Close '+tab.title} on:click={()=>closeTab(tab.id)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+      {/each}
+    </div>
     {#if layout==='top'}<button class="new-top" title="New tab (Ctrl+T)" aria-label="New tab" on:click={newTab}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>{/if}
     {#if !native&&layout==='top'&&toolbar==='minimal'&&!floatingAddress&&(active.url||panel==='welcome')}{@render profile()}{/if}
     {#if native&&layout==='top'&&toolbar==='minimal'&&!floatingAddress}{@render caption(!!active.url||panel==='welcome')}{/if}
@@ -563,7 +603,9 @@ function keys(e:KeyboardEvent){
   {/if}
   {#if zoomToast}<div class="zoom-note" role="status">{zoomToast}</div>{/if}
 {#if spotMenu}
+{@const muted=!!tabs.find(t=>t.id===spotMenu?.id)?.muted}
 <div class="tab-menu" role="group" aria-label="Tab actions" tabindex="-1" bind:this={tabMenu} style:left={spotMenu.x+'px'} style:top={spotMenu.y+'px'}>
+  {#if canMute}<button on:click={()=>{if(spotMenu)toggleTabMute(spotMenu.id);}}>{@render speakerGlyph(!muted)}{muted?'Unmute tab':'Mute tab'}</button>{/if}
   <button disabled={!split?.includes(spotMenu.id)&&(spotMenu.id===current||!active.url||!!active.sleeping)} on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();applySplit(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M12 5v14"/></svg>{split?.includes(spotMenu.id)?'Exit split view':'Open beside current tab'}</button>
   <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();if(tabs.find(t=>t.id===id)?.sleeping)wakeTab(id);else sleepTab(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{tabs.find(t=>t.id===spotMenu?.id)?.sleeping?'Wake tab':'Sleep tab'}</button>
 
@@ -727,6 +769,8 @@ function keys(e:KeyboardEvent){
 .tab:hover:not(.active){color:#dfe2e5}
 .tab-title{display:flex;flex:1;min-width:0;align-items:center;gap:7px;height:100%;text-align:left;padding:0 4px 0 8px;font-size:12.5px}
 .tab-title>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab-muted{order:1;display:grid;place-items:center;flex:none;color:var(--muted);animation:drift-fade 140ms ease-out}
+.tab-muted .icon{width:14px;height:14px}
 .tab-icon{width:16px;height:16px;flex:none;display:grid;place-items:center;color:#aeb4bd;font-size:9.5px;font-weight:600;background:#2a2e34;border-radius:3px}
 .tab-brand-icon{width:100%;height:100%;object-fit:contain;display:block}
 .tab-icon:has(.tab-brand-icon){background:transparent}
@@ -1030,7 +1074,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .split-divider{position:absolute;top:0;bottom:0;width:16px;transform:translateX(-50%);z-index:3;cursor:col-resize;touch-action:none;border:0;background:var(--canvas);padding:0;display:grid;place-items:center}
 .split-divider::after{content:'';display:block;height:32px;width:3px;border-radius:2px;background:var(--raised)}
 .split-divider:hover::after,.split-divider:focus-visible::after{background:var(--quiet)}
-.tab-menu{position:fixed;z-index:12;width:220px;display:grid;gap:2px;padding:6px;border-radius:10px;background:var(--frame);border:1px solid var(--edge)}
+.tab-menu{position:fixed;z-index:12;width:220px;max-height:calc(100dvh - 16px);overflow:auto;display:grid;gap:2px;padding:6px;border-radius:10px;background:var(--frame);border:1px solid var(--edge)}
 .tab-menu button{appearance:none;display:flex;align-items:center;gap:9px;text-align:left;width:100%;min-height:35px;padding:7px 10px;border:0;border-radius:6px;outline:none;box-shadow:none;background:transparent;color:var(--ink);font-size:12px}
 .tab-menu button .icon{width:15px;height:15px;flex:none;color:var(--quiet)}
 .tab-menu button:not(:disabled):hover{background:var(--raised)}

@@ -6,7 +6,6 @@ use url::Url;
 mod bookmarks;
 mod downloads;
 mod shortcut_metadata;
-#[cfg(windows)]
 mod page_tools;
 #[cfg(windows)]
 mod favicons;
@@ -269,7 +268,7 @@ struct CompanionPage(Mutex<Option<String>>);
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all="camelCase")]
-struct SplitPage {tab_id:u32,address:String,navigate:bool,x:f64,y:f64,width:f64,height:f64,#[serde(default)] viewport_radius:f64,clip:Option<PanelClip>}
+struct SplitPage {tab_id:u32,address:String,navigate:bool,#[serde(default)] muted:bool,x:f64,y:f64,width:f64,height:f64,#[serde(default)] viewport_radius:f64,clip:Option<PanelClip>}
 
 fn companion_page(app:&AppHandle)->Option<Webview>{
     let label=app.state::<CompanionPage>().0.lock().ok()?.clone()?;
@@ -286,7 +285,7 @@ fn announce_open(app:&AppHandle,url:&Url){
     });
 }
 
-fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,viewport_radius:f64,clip:Option<PanelClip>)->Result<(),String>{
+async fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,muted:bool,b:Rect,viewport_radius:f64,clip:Option<PanelClip>)->Result<(),String>{
     let url=destination(addr)?;
     let label=tab_label(id);
     if let Some(page)=app.get_webview(&label){
@@ -303,7 +302,9 @@ fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,viewport_
     let data=app.path().app_local_data_dir().map_err(err)?.join("browsing-profile");
     let chrome=app.get_window("main").ok_or("Drift's window was closed.")?;
     let new_window_app=app.clone();
-    let settings=WebviewBuilder::new(label,WebviewUrl::External(url))
+    // Mute a restored webview before loading a site that could autoplay.
+    let initial_url=if muted {Url::parse("about:blank").expect("valid blank URL")} else {url.clone()};
+    let settings=WebviewBuilder::new(label,WebviewUrl::External(initial_url))
         .data_directory(data)
         .disable_drag_drop_handler()
         .on_navigation(web_url)
@@ -319,11 +320,18 @@ fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,viewport_
     let page=chrome.add_child(settings,b.position,b.size).map_err(err)?;
     #[cfg(windows)]
     { favicons::watch(&page); watch_fullscreen(&page).map_err(err)?; watch_shortcuts(&page,id).map_err(err)?; downloads::watch_downloads(&page).map_err(err)?; page_clip(&page,viewport_radius,clip).map_err(err)?; }
+    if muted {
+        if let Err(error)=page_tools::set_muted(page.clone(),true).await {
+            let _=page.close();
+            return Err(error);
+        }
+        page.navigate(url).map_err(err)?;
+    }
     Ok(())
 }
 
 #[tauri::command]
-async fn page_show(caller:Webview,app:AppHandle,tab_id:u32,address:String,navigate:bool,x:f64,y:f64,width:f64,height:f64,viewport_radius:Option<f64>,clip:Option<PanelClip>,companion:Option<SplitPage>)->Result<(),String>{
+async fn page_show(caller:Webview,app:AppHandle,tab_id:u32,address:String,navigate:bool,muted:Option<bool>,x:f64,y:f64,width:f64,height:f64,viewport_radius:Option<f64>,clip:Option<PanelClip>,companion:Option<SplitPage>)->Result<(),String>{
     caller_ok(&caller)?;
     destination(&address)?;
     let b=bounds(x,y,width,height)?;
@@ -346,8 +354,8 @@ async fn page_show(caller:Webview,app:AppHandle,tab_id:u32,address:String,naviga
     if let Ok(mut geometry)=app.state::<PageGeometry>().0.lock(){geometry.normal=Some((b,viewport_radius,clip));}
     *app.state::<ActivePage>().0.lock().map_err(|_|"Could not activate the page")?=Some(label);
     *app.state::<CompanionPage>().0.lock().map_err(|_|"Could not set the second page")?=mate_label;
-    create_or_show(&app,tab_id,&address,navigate,b,viewport_radius,clip)?;
-    if let (Some(p),Some(b))=(mate,mate_bounds){create_or_show(&app,p.tab_id,&p.address,p.navigate,b,p.viewport_radius,p.clip)?;}
+    create_or_show(&app,tab_id,&address,navigate,muted.unwrap_or_default(),b,viewport_radius,clip).await?;
+    if let (Some(p),Some(b))=(mate,mate_bounds){create_or_show(&app,p.tab_id,&p.address,p.navigate,p.muted,b,p.viewport_radius,p.clip).await?;}
     Ok(())
 }
 
@@ -492,13 +500,21 @@ async fn page_zoom(caller:Webview,app:AppHandle,change:i8)->Result<u32,String>{
     { let _=app; Err("Page zoom is available on Windows.".into()) }
 }
 
+#[tauri::command]
+async fn page_set_muted(caller:Webview,app:AppHandle,tab_id:u32,muted:bool)->Result<(),String>{
+    caller_ok(&caller)?;
+    if let Some(page)=app.get_webview(&tab_label(tab_id)){
+        page_tools::set_muted(page,muted).await?;
+    }
+    Ok(())
+}
 
 fn main(){
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.manage(favicons::PageIcons::default());
     builder.manage(PageTitle::default()).manage(PageGeometry::default()).manage(ActivePage::default()).manage(CompanionPage::default()).manage(downloads::Downloads::default()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,import_bookmarks,drift_update_info,downloads::downloads_list])
+        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,page_set_muted,import_bookmarks,drift_update_info,downloads::downloads_list])
         .run(tauri::generate_context!()).expect("Drift could not start");
 }
 #[cfg(test)]

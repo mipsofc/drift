@@ -75,8 +75,12 @@ async function main(){
  const go=url=>shell.run(value=>{const el=document.querySelector('.address input');el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));el.form.requestSubmit()},url);
  const menu=async(label)=>{
   await shell.run(()=>{const t=document.querySelector('.tab.active .tab-title');const r=t.getBoundingClientRect();t.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.x+15,clientY:r.y+15}));});
-  await expect(name=>[...document.querySelectorAll('.tab-menu button')].some(b=>b.textContent.trim()===name&&!b.disabled),'Missing '+label,label);
-  await shell.run(name=>[...document.querySelectorAll('.tab-menu button')].find(b=>b.textContent.trim()===name).click(),label);
+  await expect(name=>{
+   const button=[...document.querySelectorAll('.tab-menu button')].find(b=>b.textContent.trim()===name&&!b.disabled);
+   if(!button)return false;
+   button.click();
+   return true;
+  },'Could not activate '+label,label);
  };
  const scan=async()=>{
   await menu('Scan QR code');
@@ -86,6 +90,21 @@ async function main(){
  const result=()=>shell.run(()=>document.querySelector('.qr-sheet .payload')?.textContent||null);
  const openButton=()=>shell.run(()=>[...document.querySelectorAll('.qr-sheet button')].some(b=>b.textContent==='Open in new tab'));
  const dismiss=async()=>{await shell.run(()=>document.querySelector('[aria-label="Close QR scanner"]').click());await expect(()=>!document.querySelector('.qr-sheet'),'Scanner did not close');};
+ if(process.argv.includes('--mute-only')){
+  await go(address+'/empty');
+  await target(x=>x.url===address+'/empty','Mute test fixture failed');
+  await menu('Mute tab');
+  await expect(()=>!!document.querySelector('.tab.active .tab-muted'),'Mute indicator did not appear');
+  await menu('Sleep tab');
+  await until(async()=>!(await targets()).some(x=>x.url===address+'/empty'),'Sleeping tab kept its webview');
+  await menu('Wake tab');
+  await target(x=>x.url===address+'/empty','Muted tab did not wake');
+  await expect(()=>!!document.querySelector('.tab.active .tab-muted'),'Mute state did not survive wake');
+  await menu('Unmute tab');
+  await expect(()=>!document.querySelector('.tab.active .tab-muted'),'Mute indicator did not clear');
+  console.log('Passed Windows tab mute, wake, and unmute.');
+  return;
+ }
  await go(address+'/link?keep=one&utm_source=test#sample');
  const initial=await connect(await target(x=>x.url.startsWith(address+'/link'),'Fixture did not load'));
  await until(()=>initial.run(()=>!!document.querySelector('svg')),'QR image not ready');

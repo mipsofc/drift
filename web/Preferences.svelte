@@ -10,6 +10,10 @@ let confirmClear=false;
 let clearButton:HTMLButtonElement;
 let cancelButton:HTMLButtonElement;
 let emptyMessage:HTMLParagraphElement;
+let avatarInput:HTMLInputElement;
+let bannerInput:HTMLInputElement;
+let avatarEdit:HTMLButtonElement;
+let bannerEdit:HTMLButtonElement;
 const visitDate=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const visitTime=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 
@@ -60,6 +64,18 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
       <button type="button" aria-pressed={value===key} on:click={()=>choose(key)}>{text}</button>
     {/each}
   </div>
+{/snippet}
+
+{#snippet profileEdit()}
+  <span class="profile-edit" aria-hidden="true">
+    <svg viewBox="0 0 24 24"><path data-icon-fill="" d="m15 5 4 4M4 20l1-5L16 4a2.8 2.8 0 0 1 4 4L9 19z"/></svg>
+  </span>
+{/snippet}
+
+{#snippet resetImage(label: string, reset: () => void)}
+  <button class="image-reset" type="button" aria-label={label} title={label} on:click={reset}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4 10a8 8 0 1 1 1.5 8"/></svg>
+  </button>
 {/snippet}
 
 <section class="preferences" aria-label="Drift settings">
@@ -193,13 +209,28 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
       </div>
     {:else}
       <div class="profile-card">
-        <div class="banner">{#if banner}<img src={banner} alt="Profile banner"/>{/if}</div>
-        <div class="profile-id"><div class="avatar">{#if avatar}<img src={avatar} alt=""/>{:else}{(profileName.trim().slice(0,1)||'D').toUpperCase()}{/if}</div><strong>{profileName.trim()||'Drift profile'}</strong></div>
+        <div class="profile-media">
+          <button class="banner profile-image" type="button" aria-label="Choose profile banner" title="Choose profile banner" bind:this={bannerEdit} on:click={()=>bannerInput.click()}>
+            {#if banner}<img src={banner} alt="" draggable="false"/>{/if}
+            {@render profileEdit()}
+          </button>
+          <input type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif" bind:this={bannerInput} on:change={(e)=>updateImage(e,'banner')}/>
+          {#if banner}{@render resetImage('Reset profile banner', ()=>{bannerEdit.focus();banner='';})}{/if}
+        </div>
+        <div class="profile-id">
+          <div class="profile-media avatar-media">
+            <button class="avatar profile-image" type="button" aria-label="Choose profile picture" title="Choose profile picture" bind:this={avatarEdit} on:click={()=>avatarInput.click()}>
+              {#if avatar}<img src={avatar} alt="" draggable="false"/>{:else}{(profileName.trim().slice(0,1)||'D').toUpperCase()}{/if}
+              {@render profileEdit()}
+            </button>
+            <input type="file" hidden accept="image/png,image/jpeg,image/webp,image/gif" bind:this={avatarInput} on:change={(e)=>updateImage(e,'avatar')}/>
+            {#if avatar}{@render resetImage('Reset profile picture', ()=>{avatarEdit.focus();avatar='';})}{/if}
+          </div>
+          <strong>{profileName.trim()||'Drift profile'}</strong>
+        </div>
       </div>
       <div class="pref-group profile-fields">
         <label class="setting-line"><span>Display name</span><input type="text" maxlength="40" placeholder="Drift profile" bind:value={profileName}/></label>
-        <div class="setting-line"><span>Profile picture</span><div class="image-actions">{#if avatar}<button class="secondary" on:click={()=>avatar=''}>Reset</button>{/if}<label class="file-button">Choose image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Choose profile picture" on:change={(e)=>updateImage(e,'avatar')} /></label></div></div>
-        <div class="setting-line"><span>Profile banner</span><div class="image-actions">{#if banner}<button class="secondary" on:click={()=>banner=''}>Reset</button>{/if}<label class="file-button">Choose image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Choose profile banner" on:change={(e)=>updateImage(e,'banner')} /></label></div></div>
       </div>
     {/if}
   </div>
@@ -247,7 +278,7 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
 .pref-nav button:hover,.pref-close:hover {background:var(--settings-hover);color:var(--settings-ink)}
 .pref-nav button.selected {background:var(--settings-selected);color:var(--settings-ink);font-weight:600}
 .pref-nav button.selected svg {color:var(--settings-focus)}
-.pref-nav svg,.pref-close svg,.choice-mark svg {
+.pref-nav svg,.pref-close svg,.choice-mark svg,.profile-edit svg,.image-reset svg {
   width:16px;
   height:16px;
   flex:none;
@@ -377,22 +408,58 @@ h2 {margin:14px 0 6px;color:#c5c9cf;font-size:12px;font-weight:600}
 .segments button[aria-pressed=true]:not(:focus-visible) {background:#414244;color:var(--settings-ink);font-weight:600}
 .search-setting {flex-wrap:wrap}
 .profile-card {background:#202328;border-radius:8px;overflow:hidden;margin-bottom:12px}
-.banner {height:74px;background:#2b2f35}
-.profile-id {display:flex;align-items:center;gap:9px;padding:0 12px 10px;margin-top:-16px}
+.profile-media {position:relative}
+.profile-image {position:relative;display:grid;place-items:center;padding:0;border:0;cursor:pointer}
+.banner {width:100%;height:74px;background:#2b2f35}
+.profile-id {display:flex;align-items:center;gap:9px;padding:0 12px 10px;margin-top:-16px;pointer-events:none}
 .profile-id strong {margin-top:16px;font-weight:600;overflow-wrap:anywhere}
+.avatar-media {flex:none;pointer-events:auto}
 .avatar {
-  position:relative;
-  display:grid;
-  place-items:center;
   width:42px;
   height:42px;
-  flex:none;
   background:#343941;
+  color:inherit;
   border-radius:50%;
   overflow:hidden;
   font-size:16px;
 }
-.image-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.profile-edit,.image-reset {
+  position:absolute;
+  display:grid;
+  place-items:center;
+  padding:0;
+  border:0;
+  opacity:0;
+  transition:opacity 140ms ease,background-color 140ms ease;
+}
+.profile-edit {
+  inset:0;
+  background:rgb(20 22 25 / 72%);
+  color:var(--settings-ink);
+  pointer-events:none;
+}
+.profile-image:focus-visible .profile-edit {background:rgb(20 22 25 / 92%)}
+.profile-image:active .profile-edit {background:#141619}
+.image-reset {
+  top:6px;
+  right:6px;
+  width:25px;
+  height:25px;
+  border-radius:var(--radius-control,8px);
+  background:#202328;
+  color:var(--settings-ink);
+  cursor:pointer;
+  pointer-events:none;
+}
+.avatar-media .image-reset {top:0;right:-23px;width:23px;height:23px}
+.image-reset svg {width:13px;height:13px}
+.image-reset:hover {background:var(--settings-hover)}
+.profile-image:is(:hover,:focus-visible) .profile-edit {opacity:1}
+.profile-media:is(:hover,:focus-within) .image-reset {opacity:1;pointer-events:auto}
+@media (hover:none) {
+  .profile-edit,.profile-media .image-reset {opacity:1}
+  .profile-media .image-reset {pointer-events:auto}
+}
 .history-toolbar,.history-actions,.history-clear {display:flex;align-items:center;gap:8px}
 .history-toolbar {justify-content:space-between;padding:6px 0 8px;color:var(--settings-muted)}
 .history-clear {flex-wrap:wrap;justify-content:space-between;padding:12px;margin:8px 0;background:#2c2525;border-radius:7px}

@@ -1,8 +1,7 @@
-# Drift 0.1.11
+# Drift 0.1.12
 
-- Appearance opens in a taller panel so more settings fit without scrolling.
-- Choose whether the Home button is visible, whether tab close buttons appear on hover or stay visible, and how much interface motion Drift uses.
-- Browsing settings let you choose where links that request a new window open and whether Drift records browsing history.
-- Fixed hover-only close buttons so they stay hidden on active and inactive tabs until hovered or focused with the keyboard.
+- Right-click a tab to mute or unmute it. A speaker icon marks muted tabs, and Drift remembers the setting when a tab sleeps or the session is restored.
+- In Settings → Profile, click the profile picture or banner to choose an image. Edit controls appear on hover or keyboard focus, and custom images can be reset from the preview.
+- Searches from the address bar and new tab page open directly in your selected engine: Google, DuckDuckGo, or Bing.
 
 Download the Windows x64 installer under **Assets**, or update in Drift under **Settings → About → Check for updates**.

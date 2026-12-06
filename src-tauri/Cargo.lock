@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "drift-browser"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
@@ -716,6 +716,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-updater",
  "url",
+ "webkit2gtk",
  "webview2-com",
  "windows",
  "windows-core",
