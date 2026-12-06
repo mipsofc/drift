@@ -1,6 +1,6 @@
 {
   "productName": "Drift",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "identifier": "com.mips.drift",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -26,7 +26,7 @@
       "capabilities": [
         "chrome"
       ],
-      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: blob: https://*/favicon.ico http://*/favicon.ico; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
     }
   },
   "plugins": {

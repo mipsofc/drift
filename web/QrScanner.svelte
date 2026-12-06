@@ -115,7 +115,7 @@
  button:not(:disabled):hover,.file:hover{background:#45484d}
  .close{width:28px;height:28px;padding:0;background:transparent}
  .file input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
- .file:focus-within{outline:1px solid var(--accent);outline-offset:2px}
+ .file:focus-within{background:#454e59;color:#fff}
  .preview{display:grid;justify-items:center;margin-bottom:12px;background:#17191b;border-radius:8px;overflow:hidden}
  .image-frame{position:relative;max-width:100%;width:fit-content;line-height:0;cursor:crosshair;touch-action:none;user-select:none}
  img{display:block;max-width:100%;max-height:min(44vh,360px);width:auto;height:auto}

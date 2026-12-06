@@ -2,13 +2,18 @@
 import {onMount,tick} from 'svelte';
 import {invoke} from '@tauri-apps/api/core';
 import {getCurrentWindow} from '@tauri-apps/api/window';
+import './icons.css';
 import Preferences from './Preferences.svelte';
 import Downloads from './Downloads.svelte';
 import QrScanner from './QrScanner.svelte';
 import {cleanPageLink,scanLink} from './page-tools.mjs';
+import {addVisit,historyKey,readHistory,searchTerm,type HistoryEntry} from './history';
+import SiteIcon from './SiteIcon.svelte';
+import {cacheFavicon,cachePageTitle,loadPageCache,pageKey,siteKey} from './page-cache';
 import appIcon from './drift-icon.png';
 import {readSession,writeSession,rememberClosed,reopenTab,nextTabId,type ClosedTab,type SessionTab as Tab} from './session';
-type Pin={url:string;title:string;folder?:string[];icon?:string};
+type Pin={url:string;title:string;folder?:string[];icon?:string;defaultIcon?:string};
+type PinMetadata={title:string;icon:string};
 type Layout='side'|'top';
 const native=typeof window!=='undefined'&&'__TAURI_INTERNALS__' in window;
 const chromeWindow=native?getCurrentWindow():null;
@@ -24,28 +29,53 @@ async function captionAction(action:'minimize'|'maximize'|'close'){
 }
 let tabs:Tab[]=[{id:1,url:'',title:'New tab'}], current=1, next=2; let closed:ClosedTab[]=[];
 let layout:Layout='side', pins:Pin[]=[], address='', query='', panel='welcome', ready=false;
-let settingsSection='Appearance', background='wallpaper', wallpaper='', profileName='', avatar='', banner='', engine='google', accent='ice', density='comfortable', toolbar='standard', addressOpen=false, hydrated=false;
+let settingsSection='Appearance', background='wallpaper', blurBackground=false, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', addressOpen=false, hydrated=false;
 let message='', busy=false, surface:HTMLElement, settingsSheet:HTMLElement, field:HTMLInputElement, pinTitle='',pinUrl='',pinIcon='';
+let pinLookupTimer:ReturnType<typeof setTimeout>;
+let pinLookup: {url:string; task:Promise<PinMetadata>}|undefined;
+let pinDetails: {url:string; metadata:PinMetadata}|undefined;
+let pinSaving=false;
+let pinFormVersion=0;
+let historyEntries:HistoryEntry[]=[];
+let historyRevision=0;
+let pageIcons=new Map<string,string>(), pageTitles=new Map<string,string>();
+let knownFavicon:number|undefined;
+let revealedPin='';
+let pinHoverTimer:ReturnType<typeof setTimeout>;
+let pendingRemoval:Pin|null=null;
+let removalTrigger:HTMLButtonElement, cancelRemovalButton:HTMLButtonElement, confirmRemovalButton:HTMLButtonElement, addPinButton:HTMLButtonElement;
 let queue=Promise.resolve(), version=0, observer:ResizeObserver, timer:ReturnType<typeof setInterval>;
 $: active=tabs.find(tab=>tab.id===current) ?? tabs[0];
 $: searchLabel=engine==='duckduckgo'?'DuckDuckGo':engine==='bing'?'Bing':'Google';
-$: pinHost=pinUrl.trim()?host(/^[a-z][a-z0-9+.-]*:\/\//i.test(pinUrl.trim())?pinUrl.trim():'https://'+pinUrl.trim()):'shortcut.com';
-$: if(hydrated) persist({layout,pins,setup:ready,background,wallpaper,profileName,avatar,banner,engine,accent,density,toolbar});
+$: pinAddress=pinUrl.includes('://')?pinUrl.trim():'https://'+pinUrl.trim();
+$: pinHost=valid(pinAddress)?host(pinAddress):'';
+$: pinSuggestion=valid(pinAddress)
+  ? (pinDetails?.url===pinAddress&&pinDetails.metadata.title)||pageTitles.get(pageKey(pinAddress))||pinHost
+  : '';
+$: schedulePinLookup(panel,pinAddress);
+$: inlineAddressMode=toolbar==='minimal'&&density==='compact';
+$: inlineAddress=inlineAddressMode&&addressOpen;
+$: floatingAddress=toolbar==='minimal'&&addressOpen&&!inlineAddressMode;
+$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle});
 $: if(hydrated) saveSession(tabs,current,closed);
 function saveSession(snapshot:Tab[],selected:number,recent:ClosedTab[]){try{writeSession(localStorage,snapshot,selected,recent);}catch{}}
 function flushSession(){if(hydrated)saveSession(tabs,current,closed);}
 function persist(prefs:object){try{localStorage.setItem("drift-settings-v1",JSON.stringify(prefs));}catch{message="There is not enough storage to save these settings.";}}
 onMount(()=>{
+ const pageCache=loadPageCache();
+ pageIcons=pageCache.icons;pageTitles=pageCache.titles;
+ historyEntries=readHistory(localStorage,valid);
  try{const raw=localStorage.getItem('drift-settings-v1');if(raw){const s=JSON.parse(raw);layout=s.layout==='top'?'top':'side';pins=Array.isArray(s.pins)?s.pins.filter((p:Pin)=>typeof p.title==='string'&&valid(p.url)):[];ready=s.setup===true;panel=ready?'':'welcome';
    if(['wallpaper','custom','plain'].includes(s.background)) background=s.background;
+   blurBackground=s.blurBackground===true;
    wallpaper=typeof s.wallpaper==='string'&&s.wallpaper.startsWith('data:image/')?s.wallpaper:'';
    avatar=typeof s.avatar==='string'&&s.avatar.startsWith('data:image/')?s.avatar:'';
    banner=typeof s.banner==='string'&&s.banner.startsWith('data:image/')?s.banner:'';
    profileName=typeof s.profileName==='string'?s.profileName.slice(0,40):'';
    engine=['google','duckduckgo','bing'].includes(s.engine)?s.engine:'google';
-   accent=['ice','sage','sand'].includes(s.accent)?s.accent:'ice';
    density=s.density==='compact'?'compact':'comfortable';
    toolbar=s.toolbar==='minimal'?'minimal':'standard';
+   iconStyle=s.iconStyle==='filled'?'filled':'outline';
  }}catch{}
  try{
    const restored=readSession(localStorage);
@@ -57,9 +87,20 @@ onMount(()=>{
  observer=new ResizeObserver(updateGeometry);observer.observe(surface);
  if(native)void invoke('page_state').catch(report);
  if(native)timer=setInterval(async()=>{
-   const a=active, v=version;if(!a?.url||a.sleeping||panel==='welcome'||busy||document.hidden)return;
-   try{const s=await invoke<{url:string;title:string}>('page_state');if(version!==v||!valid(s.url))return;
-     if(s.url!==a.url||s.title&&s.title!==a.title){replaceTab(a.id,{url:s.url,title:s.title||host(s.url)});if(document.activeElement!==field)address=s.url;}
+   const a=active, v=version, revision=historyRevision;if(!a?.url||a.sleeping||panel==='welcome'||busy||document.hidden)return;
+   try{const s=await invoke<{url:string;title:string;favicon?:{revision:number;png:number[]}}>('page_state',{knownFavicon});if(version!==v||!valid(s.url))return;
+     if(s.favicon){
+       pageIcons=cacheFavicon(pageIcons,s.url,s.favicon.png);
+       knownFavicon=s.favicon.revision;
+     }
+     if(s.title)pageTitles=cachePageTitle(pageTitles,s.url,s.title);
+     if(revision===historyRevision){
+       if(s.url!==a.url)recordVisit(s.url,s.title);
+       else if(s.title&&s.title!==a.title&&!searchTerm(s.url)&&historyEntries.some(entry=>entry.url===s.url)){
+         saveHistory(historyEntries.map(entry=>entry.url===s.url?{...entry,title:s.title}:entry));
+       }
+     }
+     if(s.url!==a.url||s.title&&s.title!==a.title){replaceTab(a.id,{url:s.url,title:s.title||pageTitles.get(pageKey(s.url))||host(s.url)});if(document.activeElement!==field)address=s.url;}
    }catch{}
  },900);
  window.addEventListener('drift-shortcut',nativeShortcut);
@@ -67,7 +108,7 @@ onMount(()=>{
  if(native)downloadTimer=setInterval(loadDownloads,550);
  window.addEventListener('pagehide',flushSession);
  if(ready&&address)sync(address,current);
- return()=>{window.removeEventListener('drift-shortcut',nativeShortcut);window.removeEventListener('pagehide',flushSession);window.removeEventListener('drift-page-focus',focusPage);observer.disconnect();cancelAnimationFrame(geometryFrame);clearTimeout(zoomTimer);if(timer)clearInterval(timer);if(downloadTimer)clearInterval(downloadTimer);};
+ return()=>{window.removeEventListener('drift-shortcut',nativeShortcut);window.removeEventListener('pagehide',flushSession);window.removeEventListener('drift-page-focus',focusPage);observer.disconnect();cancelAnimationFrame(geometryFrame);clearTimeout(zoomTimer);clearTimeout(pinHoverTimer);clearTimeout(pinLookupTimer);if(timer)clearInterval(timer);if(downloadTimer)clearInterval(downloadTimer);};
 });
 function valid(url:unknown):url is string{try{if(typeof url!=='string')return false;const u=new URL(url);return /^https?:$/.test(u.protocol)&&!!u.hostname&&!u.username&&!u.password;}catch{return false}}
 function host(url:string){try{return new URL(url).hostname.replace(/^www\./,'');}catch{return url;}}
@@ -79,7 +120,7 @@ function target(text:string){const input=text.trim();if(!input)return '';
  return (engine==='duckduckgo'?'https://duckduckgo.com/?q=':engine==='bing'?'https://www.bing.com/search?q=':'https://www.google.com/search?q=')+encodeURIComponent(input);
 }
 type Clip={x:number;y:number;width:number;height:number};
-type ViewRect=Clip&{clip:(Clip&{radius:number})|null};
+type ViewRect=Clip&{viewportRadius:number;clip:(Clip&{radius:number})|null};
 type DownloadEntry={id:number;name:string;state:'in_progress'|'completed'|'interrupted'|'cancelled';received_bytes:number;total_bytes:number|null};
 let split:[number,number]|null=null, splitRatio=.5, spotMenu:{id:number;x:number;y:number}|null=null;
 let downloadEntries:DownloadEntry[]=[], downloadTimer:ReturnType<typeof setInterval>|undefined, geometryFrame=0;
@@ -98,6 +139,7 @@ function focusOverlay(node:HTMLElement|undefined){
 function bounds(id=current){
  if(!surface)return null;
  const r=surface.getBoundingClientRect();
+ const viewportRadius=parseFloat(getComputedStyle(surface).borderTopLeftRadius)||0;
  const overlay=panel==='settings'?settingsSheet:panel==='downloads'?downloadsSheet:spotMenu?tabMenu:null;
  const s=overlay?.getBoundingClientRect(),radius=overlay?parseFloat(getComputedStyle(overlay).borderTopLeftRadius)||0:0;
  function slot(side:number):ViewRect {
@@ -105,7 +147,7 @@ function bounds(id=current){
    const off=side===1?cut+gap:0, width=side===1?r.width-off:Math.max(1,cut-gap);
    const x=Math.round(r.x+off),y=Math.round(r.y);
    return {x,y,width:Math.max(1,Math.round(width)),height:Math.max(1,Math.round(r.height)),
-     clip:s?{x:s.x-x,y:s.y-y,width:s.width,height:s.height,radius}:null};
+     viewportRadius,clip:s?{x:s.x-x,y:s.y-y,width:s.width,height:s.height,radius}:null};
  }
  const side=split?.[1]===id?1:0, mate=split?.includes(id)?tabs.find(t=>t.id===split?.[1-side]):undefined;
  return {...slot(side),companion:mate?.url?{...slot(1-side),tabId:mate.id,address:mate.url,navigate:pendingNavigation.get(mate.id)===mate.url}:null};
@@ -240,12 +282,35 @@ function reopenClosed(){
  tabs=state.tabs;closed=state.closed;next=state.next;
  const tab=tabs.find(t=>t.id===state.current);if(tab)selectTab(tab);
 }
+function saveHistory(entries:HistoryEntry[]){
+ try{localStorage.setItem(historyKey,JSON.stringify(entries));historyEntries=entries;}
+ catch{message='Drift could not save browsing history.';}
+}
+function recordVisit(url:string,title=''){
+ saveHistory(addVisit(historyEntries,{url,title:searchTerm(url)||title,visitedAt:Date.now()}));
+}
+function clearHistory(){
+ try{
+   localStorage.removeItem(historyKey);
+   historyRevision++;
+   historyEntries=[];
+   return true;
+ }catch{
+   message='Drift could not clear browsing history.';
+   return false;
+ }
+}
+function openHistoryEntry(url:string){
+ if(!valid(url))return;
+ newTab();
+ go(url);
+}
 function go(text:string){const u=target(text);if(!u){if(text.trim())message='Enter an HTTP or HTTPS address, or search the web.';return;}
- scanSnapshot=null;panel='';message='';query='';addressOpen=false;address=u;pendingNavigation.set(current,u);replaceTab(current,{url:u,title:host(u),sleeping:undefined});sync(u);
+ scanSnapshot=null;panel='';message='';query='';addressOpen=false;address=u;recordVisit(u);pendingNavigation.set(current,u);replaceTab(current,{url:u,title:pageTitles.get(pageKey(u))||host(u),sleeping:undefined});sync(u);
 }
 function home(){scanSnapshot=null;clearSplit();dropPage(current);panel='';message='';address='';replaceTab(current,{url:'',title:'New tab',sleeping:undefined});sync();}
 function openPanel(name:string){
- spotMenu=null;if(name!=='scan')scanSnapshot=null;if(name==='pin')pinIcon='';if(name==='downloads')placeDownloads();
+ spotMenu=null;if(name!=='scan')scanSnapshot=null;if(name==='pin'){pinFormVersion++;pinSaving=false;pinTitle='';pinUrl='';pinIcon='';pinDetails=undefined;}if(name==='downloads')placeDownloads();
  panel=name;message='';sync((name==='settings'||name==='downloads')&&ready?active.url:'');
  if(name==='settings'||name==='downloads')void tick().then(()=>{
    if(panel===name)focusOverlay(name==='settings'?settingsSheet:downloadsSheet);
@@ -255,8 +320,70 @@ function dismiss(){if(panel==='scan')scanSnapshot=null;panel='';message='';sync(
 
 function finish(){ready=true;dismiss();}
 async function nav(op:string){if(!active.url||panel||busy||!native)return;try{await invoke(op);}catch(e){report(e);}}
+function hidePinRemoval(){
+ clearTimeout(pinHoverTimer);
+ revealedPin='';
+}
+function revealPinRemoval(event:PointerEvent,url:string){
+ hidePinRemoval();
+ if(event.pointerType==='mouse'||event.pointerType==='pen'){
+   pinHoverTimer=setTimeout(()=>{if(!panel)revealedPin=url;},500);
+ }
+}
+function askToRemove(pin:Pin,trigger:HTMLButtonElement){
+ hidePinRemoval();
+ removalTrigger=trigger;
+ pendingRemoval=pin;
+ openPanel('unpin');
+ void tick().then(()=>{if(panel==='unpin')cancelRemovalButton?.focus();});
+}
+function finishRemoval(remove:boolean){
+ if(remove&&pendingRemoval)pins=pins.filter(pin=>pin.url!==pendingRemoval?.url);
+ pendingRemoval=null;
+ dismiss();
+ void tick().then(()=>{(remove?addPinButton:removalTrigger)?.focus();});
+}
+function removalKeys(event:KeyboardEvent){
+ if(event.key!=='Tab')return;
+ event.preventDefault();
+ (document.activeElement===cancelRemovalButton?confirmRemovalButton:cancelRemovalButton)?.focus();
+}
 function pinCurrent(){if(!active.url)return;if(!pins.some(p=>p.url===active.url))pins=[...pins,{url:active.url,title:active.title}];}
-function addPin(){const u=pinUrl.includes('://')?pinUrl.trim():'https://'+pinUrl.trim();if(!valid(u)){message='Enter a valid website address.';return;}if(!pins.some(p=>p.url===u))pins=[...pins,{url:u,title:pinTitle.trim()||host(u),...(pinIcon?{icon:pinIcon}:{})}];pinTitle='';pinUrl='';pinIcon='';dismiss();}
+function lookupPin(url:string):Promise<PinMetadata>{
+ if(pinLookup?.url===url)return pinLookup.task;
+ const task=invoke<PinMetadata>('shortcut_metadata',{address:url}).catch(()=>({title:'',icon:''}));
+ pinLookup={url,task};
+ void task.then(metadata=>{
+   if(pinLookup?.task===task&&panel==='pin'&&pinAddress===url)pinDetails={url,metadata};
+ });
+ return task;
+}
+function schedulePinLookup(currentPanel:string,url:string){
+ clearTimeout(pinLookupTimer);
+ if(currentPanel!=='pin'||!valid(url)){pinLookup=undefined;return;}
+ if(!native||(!new URL(url).hostname.includes('.')&&!/^[a-z]+:\/\//i.test(pinUrl.trim())))return;
+ pinLookupTimer=setTimeout(()=>{if(panel==='pin'&&pinAddress===url)void lookupPin(url);},650);
+}
+async function addPin(){
+ if(pinSaving)return;
+ const url=pinAddress;
+ if(!valid(url)){message='Enter a valid website address.';return;}
+ if(pins.some(pin=>valid(pin.url)&&pageKey(pin.url)===pageKey(url))){dismiss();return;}
+ const formVersion=pinFormVersion;
+ pinSaving=true;
+ try{
+   let details=pinDetails?.url===url?pinDetails.metadata:undefined;
+   const cachedTitle=pageTitles.get(pageKey(url));
+   const cachedIcon=pageIcons.get(siteKey(url));
+   if(!details&&native&&(!(pinTitle.trim()||cachedTitle)||!(pinIcon||cachedIcon)))details=await lookupPin(url);
+   if(panel!=='pin'||pinAddress!==url||pinFormVersion!==formVersion)return;
+   pins=[...pins,{
+     url:pageKey(url),title:pinTitle.trim()||details?.title||cachedTitle||host(url),
+     ...(pinIcon?{icon:pinIcon}:details?.icon?{defaultIcon:details.icon}:{})
+   }];
+   dismiss();
+ }finally{if(pinFormVersion===formVersion)pinSaving=false;}
+}
 async function importPins(){if(!native){message='Import is available in the Windows app.';return;}
  try{const imported=await invoke<Pin[]>('import_bookmarks');const have=new Set(pins.map(p=>p.url));const added=imported.filter(p=>valid(p.url)&&!have.has(p.url)&&(have.add(p.url),true));pins=[...pins,...added];message=added.length?'Added '+added.length+' bookmark'+(added.length===1?'':'s')+'.':'No new bookmarks imported.';}catch(e){report(e);}
 }
@@ -322,19 +449,23 @@ function addressClickAway(e:PointerEvent){
  if(spotMenu&&!el.closest('.tab-menu'))closeTabMenu();
  if(panel==='downloads'&&!el.closest('.downloads-sheet,.downloads-button'))dismiss();
  else if(panel==='settings'&&!el.closest('.settings-sheet,.profile-button,.home-options')){if(ready)dismiss();else openPanel('welcome');}
- if(addressOpen&&!el.closest('.chrome,.compact-address'))addressOpen=false;
+ if(addressOpen&&!el.closest('.chrome,.address,.compact-address'))addressOpen=false;
 }
 function addressBlur(){if(addressOpen)addressOpen=false;}
 function nativeShortcut(e:Event){runShortcut((e as CustomEvent<string>).detail);}
 function middleTab(e:MouseEvent,id:number){if(e.button===1){e.preventDefault();closeTab(id);}}
 function keys(e:KeyboardEvent){
+ if(panel==='unpin'){
+   if(e.key==='Escape'){e.preventDefault();finishRemoval(false);}
+   return;
+ }
  const k=e.key.toLowerCase();
  if(spotMenu&&(k==='arrowdown'||k==='arrowup')){runTabMenuKeys(e);return;}
  if(k==='escape'&&spotMenu){e.preventDefault();closeTabMenu();return;}
  if((e.ctrlKey||e.metaKey)&&!e.altKey){
   const action=k==='tab'?(e.shiftKey?'previous':'next'):k==='t'&&e.shiftKey?'reopen':k==='y'&&e.shiftKey?'scan-qr':native&&active.url&&(k==='='||k==='+')?'zoom-in':!e.shiftKey?({l:'address',t:'new',w:'close',r:'reload',j:'downloads',...(native&&active.url?{'-':'zoom-out','0':'zoom-reset'}:{})} as Record<string,string>)[k]:undefined;
   if(action){e.preventDefault();if(!e.repeat||k==='tab')runShortcut(action);}
- }else if(k==='escape'&&addressOpen){addressOpen=false;}else if(k==='escape'&&panel&&panel!=='welcome'&&!(e.target instanceof Element && e.target.closest('select')) && !document.querySelector('.preferences select:open')){dismiss();}
+ }else if(k==='escape'&&addressOpen){addressOpen=false;}else if(k==='escape'&&panel&&panel!=='welcome'){dismiss();}
 }
 
 </script>
@@ -348,8 +479,19 @@ function keys(e:KeyboardEvent){
   </div>
 {/snippet}
 <svelte:window on:keydown={keys} on:pointerdown|capture={addressClickAway} on:blur={addressBlur} on:resize={resizeChrome}/>
+{#snippet homeButton()}
+  <button type="button" class="tab-home" aria-label="Home" title="Home" on:click={home}>
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-outline-only d="m3 11 9-7 9 7M5 10v9a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1v-9"/><path data-icon-filled-only d="M10.8 3.8a2 2 0 0 1 2.4 0l7.4 5.8a1 1 0 0 1-.6 1.8h-1v7.1a1.5 1.5 0 0 1-1.5 1.5H14v-5a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v5H6.5A1.5 1.5 0 0 1 5 18.5v-7.1H4a1 1 0 0 1-.6-1.8z"/></svg>
+  </button>
+{/snippet}
+{#snippet searchGlyph()}
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-fill="" cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
+{/snippet}
+{#snippet addressField()}
+  <form class="address" on:submit|preventDefault={()=>go(address)}>{@render searchGlyph()}<input aria-label="Address and search" placeholder="Search or enter an address" bind:value={address} bind:this={field}/><button type="button" class="pin-current" title="Pin this page" aria-label="Pin this page" disabled={!active.url||!!panel||pins.some(p=>p.url===active.url)} on:click={pinCurrent}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M12 3l2.7 5.45 6.02.88-4.36 4.24 1.03 5.99L12 16.73l-5.39 2.83 1.03-5.99L3.28 9.33l6.02-.88z"/></svg></button></form>
+{/snippet}
 {#snippet navigation()}
-<div class="navigation"><button title="Go back" aria-label="Go back" disabled={!active.url||!!panel} on:click={()=>nav('page_back')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button><button title="Go forward" aria-label="Go forward" disabled={!active.url||!!panel} on:click={()=>nav('page_forward')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg></button><button title="Reload" aria-label="Reload" disabled={!active.url||!!panel} on:click={()=>nav('page_reload')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 6.34"/><path d="M20 4v7h-7"/></svg></button></div>
+<div class="navigation"><button title="Go back" aria-label="Go back" disabled={!active.url||!!panel} on:click={()=>nav('page_back')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15.25 18.5-6.5-6.5 6.5-6.5"/></svg></button><button title="Go forward" aria-label="Go forward" disabled={!active.url||!!panel} on:click={()=>nav('page_forward')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8.75 18.5 6.5-6.5-6.5-6.5"/></svg></button><button title="Reload" aria-label="Reload" disabled={!active.url||!!panel} on:click={()=>nav('page_reload')}><svg class="icon reload-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 6.34"/><path d="M20 4v7h-7"/></svg></button></div>
 {/snippet}
 {#snippet downloadsButton()}
 <button class="downloads-button" aria-label="Downloads" aria-expanded={panel==='downloads'} title="Downloads (Ctrl+J)" on:click={toggleDownloads}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg></button>
@@ -358,46 +500,61 @@ function keys(e:KeyboardEvent){
 <button class="profile-button" aria-label="Open profile settings" title="Profile" on:click={()=>{settingsSection='Profile';openPanel('settings');}}>{#if avatar}<img src={avatar} alt=""/>{:else}{(profileName.trim().slice(0,1)||'D').toUpperCase()}{/if}</button>
 {/snippet}
 {#snippet wallpaperSettings()}
-<button class="home-options" title="Customize new tab" aria-label="Customize new tab" on:click={()=>{settingsSection='Appearance';openPanel('settings');}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.98 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.62 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.98a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.62 1.7 1.7 0 0 0 10 3.06V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.38 9c.12.38.42.7.79.85.3.12.63.15.95.15H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/></svg></button>
+<button class="home-options" title="Customize new tab" aria-label="Customize new tab" on:click={()=>{settingsSection='Appearance';openPanel('settings');}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-outline-only cx="12" cy="12" r="3"/><path data-icon-outline-only d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.98 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.62 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.98a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.62 1.7 1.7 0 0 0 10 3.06V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.38 9c.12.38.42.7.79.85.3.12.63.15.95.15H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/>
+    <path data-icon-filled-only fill-rule="evenodd" d="M10.8 2.5h2.4a1 1 0 0 1 1 .8l.4 2a7.2 7.2 0 0 1 1.5.9l2-.7a1 1 0 0 1 1.2.5l1.2 2.1a1 1 0 0 1-.2 1.2l-1.5 1.4a7.4 7.4 0 0 1 0 1.8l1.5 1.4a1 1 0 0 1 .2 1.2l-1.2 2.1a1 1 0 0 1-1.2.5l-2-.7a7.2 7.2 0 0 1-1.5.9l-.4 2a1 1 0 0 1-1 .8h-2.4a1 1 0 0 1-1-.8l-.4-2a7.2 7.2 0 0 1-1.5-.9l-2 .7a1 1 0 0 1-1.2-.5l-1.2-2.1a1 1 0 0 1 .2-1.2l1.5-1.4a7.4 7.4 0 0 1 0-1.8L3.7 9.3a1 1 0 0 1-.2-1.2L4.7 6a1 1 0 0 1 1.2-.5l2 .7a7.2 7.2 0 0 1 1.5-.9l.4-2a1 1 0 0 1 1-.8ZM12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/>
+  </svg>
+</button>
 {/snippet}
 {#snippet profile()}
 <div class="profile-actions">{@render downloadsButton()}{@render profileButton()}</div>
 {/snippet}
 
-<div class="browser" class:top={layout==='top'} class:compact={density==='compact'} class:minimal={toolbar==='minimal'} class:address-open={toolbar==='minimal'&&addressOpen} class:native-frame={native} data-accent={accent}>
-  {#if toolbar!=='minimal'||addressOpen}
-  <header class="chrome">
+<div class="browser" class:top={layout==='top'} class:compact={density==='compact'} class:minimal={toolbar==='minimal'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} data-icon-style={iconStyle}>
+  {#if toolbar!=='minimal'||floatingAddress}
+  <header class="chrome" inert={panel==='unpin'}>
     {#if toolbar!=='minimal'}
     <button class="wordmark" on:click={home} aria-label="Drift home" title="Drift home"><img src={appIcon} alt="" aria-hidden="true"/></button>
     {@render navigation()}
     {/if}
-    <form class="address" on:submit|preventDefault={()=>go(address)}><svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m12 12 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input aria-label="Address and search" placeholder="Search or enter an address" bind:value={address} bind:this={field}/><button type="button" class="pin-current" title="Pin this page" aria-label="Pin this page" disabled={!active.url||!!panel||pins.some(p=>p.url===active.url)} on:click={pinCurrent}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.7 5.45 6.02.88-4.36 4.24 1.03 5.99L12 16.73l-5.39 2.83 1.03-5.99L3.28 9.33l6.02-.88z"/></svg></button></form>
+    {@render addressField()}
     {#if toolbar!=='minimal'||active.url||panel==='welcome'}{@render profile()}{/if}
     {#if native}{@render caption()}{/if}
   </header>
   {/if}
-  <aside class="tab-zone" aria-label="Tabs">
-    {#if toolbar==='minimal'}<div class="compact-actions">
+  <aside class="tab-zone" aria-label="Tabs" inert={panel==='unpin'}>
+    {#if toolbar==='minimal'}
+    <div class="compact-toolbar" class:crossfade={inlineAddressMode&&layout==='side'}>
+    <div class="compact-actions" inert={inlineAddress&&layout==='side'}>
       {@render navigation()}
-      <button class="compact-address" aria-label="Show address bar" title="Address (Ctrl+L)" on:click={toggleAddress}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg></button>
-    </div>{/if}
-    {#if layout==='side'}<div class="rail-head"><span>Tabs</span><button aria-label="New tab" title="New tab (Ctrl+T)" on:click={newTab}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>{#if toolbar==='minimal'&&!native&&!addressOpen&&(active.url||panel==='welcome')}{@render profile()}{/if}</div>{/if}
-    <div class="tabs">{#each tabs as tab (tab.id)}<div class="tab" class:active={current===tab.id} class:sleeping={!!tab.sleeping}><button class="tab-title" on:contextmenu={(e)=>showTabMenu(e,tab)} on:keydown={(e)=>{if(e.key==="ContextMenu"||(e.shiftKey&&e.key==="F10"))showTabMenu(e,tab);}} on:auxclick={(e)=>middleTab(e,tab.id)} on:mousedown={(e)=>{if(e.button===1)e.preventDefault();}} aria-current={current===tab.id?'page':undefined} title={tab.sleeping?tab.title+' (asleep)':tab.title} on:click={()=>selectTab(tab)}><span class="tab-icon" aria-hidden="true">{#if tab.sleeping}<svg class="icon" viewBox="0 0 24 24"><path d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{:else if tab.url}{host(tab.url).slice(0,1).toUpperCase()}{:else}<svg class="icon" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>{/if}</span><span>{tab.title}</span></button><button class="close" aria-label={'Close '+tab.title} on:click={()=>closeTab(tab.id)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>{/each}</div>
+      <button class="compact-address" aria-label="Show address bar" title="Address (Ctrl+L)" on:click={toggleAddress}>{@render searchGlyph()}</button>
+      {#if layout==='side'}{@render homeButton()}{/if}
+    </div>
+    {#if inlineAddressMode&&layout==='side'}
+      <div class="inline-address-slot" class:shown={inlineAddress} inert={!inlineAddress}>{@render addressField()}</div>
+    {/if}
+    </div>
+    {/if}
+    {#if layout==='side'}<div class="rail-head">{#if toolbar!=='minimal'}{@render homeButton()}{/if}<span>Tabs</span><button aria-label="New tab" title="New tab (Ctrl+T)" on:click={newTab}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>{#if toolbar==='minimal'&&!native&&!addressOpen&&(active.url||panel==='welcome')}{@render profile()}{/if}</div>{/if}
+    {#if layout==='top'}{@render homeButton()}{/if}
+    {#if inlineAddressMode&&layout==='top'}
+      <div class="inline-address-slot" class:shown={inlineAddress} inert={!inlineAddress}>{@render addressField()}</div>
+    {/if}
+    <div class="tabs">{#each tabs as tab (tab.id)}<div class="tab" class:active={current===tab.id} class:sleeping={!!tab.sleeping}><button class="tab-title" on:contextmenu={(e)=>showTabMenu(e,tab)} on:keydown={(e)=>{if(e.key==="ContextMenu"||(e.shiftKey&&e.key==="F10"))showTabMenu(e,tab);}} on:auxclick={(e)=>middleTab(e,tab.id)} on:mousedown={(e)=>{if(e.button===1)e.preventDefault();}} aria-current={current===tab.id?'page':undefined} title={tab.sleeping?tab.title+' (asleep)':tab.title} on:click={()=>selectTab(tab)}><span class="tab-icon" aria-hidden="true">{#if tab.url&&pageIcons.has(siteKey(tab.url))}<SiteIcon url={tab.url} icon={pageIcons.get(siteKey(tab.url))}/>{:else if tab.sleeping}<svg class="icon" viewBox="0 0 24 24"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{:else if tab.url}<SiteIcon url={tab.url}/>{:else}<img class="tab-brand-icon" src={appIcon} alt="" draggable="false"/>{/if}</span><span>{tab.title}</span></button><button class="close" aria-label={'Close '+tab.title} on:click={()=>closeTab(tab.id)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>{/each}</div>
     {#if layout==='top'}<button class="new-top" title="New tab (Ctrl+T)" aria-label="New tab" on:click={newTab}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>{/if}
-    {#if !native&&layout==='top'&&toolbar==='minimal'&&!addressOpen&&(active.url||panel==='welcome')}{@render profile()}{/if}
-    {#if native&&layout==='top'&&toolbar==='minimal'&&!addressOpen}{@render caption(!!active.url||panel==='welcome')}{/if}
+    {#if !native&&layout==='top'&&toolbar==='minimal'&&!floatingAddress&&(active.url||panel==='welcome')}{@render profile()}{/if}
+    {#if native&&layout==='top'&&toolbar==='minimal'&&!floatingAddress}{@render caption(!!active.url||panel==='welcome')}{/if}
   </aside>
-  {#if native&&layout==='side'&&toolbar==='minimal'&&!addressOpen}
+  {#if native&&layout==='side'&&toolbar==='minimal'&&!floatingAddress}
   <div class="side-caption">{@render caption(!!active.url||panel==='welcome')}</div>
   {/if}
   {#if zoomToast}<div class="zoom-note" role="status">{zoomToast}</div>{/if}
 {#if spotMenu}
 <div class="tab-menu" role="group" aria-label="Tab actions" tabindex="-1" bind:this={tabMenu} style:left={spotMenu.x+'px'} style:top={spotMenu.y+'px'}>
   <button disabled={!split?.includes(spotMenu.id)&&(spotMenu.id===current||!active.url||!!active.sleeping)} on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();applySplit(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M12 5v14"/></svg>{split?.includes(spotMenu.id)?'Exit split view':'Open beside current tab'}</button>
-  <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();if(tabs.find(t=>t.id===id)?.sleeping)wakeTab(id);else sleepTab(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{tabs.find(t=>t.id===spotMenu?.id)?.sleeping?'Wake tab':'Sleep tab'}</button>
+  <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();if(tabs.find(t=>t.id===id)?.sleeping)wakeTab(id);else sleepTab(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{tabs.find(t=>t.id===spotMenu?.id)?.sleeping?'Wake tab':'Sleep tab'}</button>
 
-  <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();void copyCleanLink(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M15 5H7a2 2 0 0 0-2 2v8"/></svg>Copy clean link</button>
-  {#if spotMenu.id===current}<button disabled={capturePending} on:click={()=>{closeTabMenu();void scanQr();}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><rect x="8" y="8" width="3" height="3" rx=".5"/><path d="M15 8h1v3m-8 4h3v1m4-2v2h1"/></svg>Scan QR code</button>{/if}
+  <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();void copyCleanLink(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect data-icon-fill="" x="8" y="8" width="11" height="11" rx="2"/><path d="M15 5H7a2 2 0 0 0-2 2v8"/></svg>Copy clean link</button>
+  {#if spotMenu.id===current}<button disabled={capturePending} on:click={()=>{closeTabMenu();void scanQr();}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><rect x="8" y="8" width="3" height="3" rx=".7" data-icon-fill=""/><path d="M15 8h1v3m-8 4h3v1m4-2v2h1"/></svg>Scan QR code</button>{/if}
   {#if native&&spotMenu.id===current}
   <div class="zoom-controls" role="group" aria-label="Page zoom"><span>Zoom</span><button type="button" aria-label="Zoom out" title="Zoom out (Ctrl+-)" on:click={()=>pageZoom(-1)}>−</button><button type="button" aria-label="Reset zoom" title="Reset zoom (Ctrl+0)" on:click={()=>pageZoom(0)}>100%</button><button type="button" aria-label="Zoom in" title="Zoom in (Ctrl++)" on:click={()=>pageZoom(1)}>+</button></div>
   {/if}
@@ -420,8 +577,8 @@ function keys(e:KeyboardEvent){
       </div>
     </section>
   {:else if !active.url}
-    <section class="home scene" class:fogline={background==='wallpaper'||background==='custom'&&!wallpaper} class:plain={background==='plain'}>
-      <div class="scene-background" aria-hidden="true">{#if background==='custom'&&wallpaper}<img src={wallpaper} alt=""/>{/if}</div>
+    <section inert={panel==='unpin'} class="home scene" class:fogline={background==='wallpaper'||background==='custom'&&!wallpaper} class:plain={background==='plain'} class:blurred={blurBackground&&background!=='plain'}>
+      <div class="scene-background" aria-hidden="true"><div class="scene-wallpaper">{#if background==='custom'&&wallpaper}<img src={wallpaper} alt=""/>{/if}</div></div>
       {#if toolbar==='minimal'}
       <div class="wallpaper-actions" role="group" aria-label="New tab controls">
         {@render profileButton()}
@@ -433,10 +590,21 @@ function keys(e:KeyboardEvent){
       {/if}
       <div class="home-inner">
         <div class="home-brand" aria-label="Drift"><span>Drift</span></div>
-        <form class="home-search" on:submit|preventDefault={()=>go(query)}><svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m12 12 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input aria-label="Search or go to a site" bind:value={query} placeholder={'Search '+searchLabel+' or enter a URL'} /><button class:show-go={query.trim().length>0} title="Search" aria-label="Search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>
+        <form class="home-search" on:submit|preventDefault={()=>go(query)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-fill="" cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><input aria-label="Search or go to a site" bind:value={query} placeholder={'Search '+searchLabel+' or enter a URL'} /><button class:show-go={query.trim().length>0} title="Search" aria-label="Search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>
         <div class="quick-grid" aria-label="Pinned sites">
-          {#each pins as p (p.url)}<div class="pin"><button class="pin-main" title={(p.folder?.join(' / ')||'')+' '+p.url} on:click={()=>go(p.url)}><b>{#if p.icon}<img src={p.icon} alt=""/>{:else}{host(p.url).slice(0,1).toUpperCase()}{/if}</b><span>{p.title}</span></button><button title="Remove shortcut" class="remove-pin" aria-label={'Unpin '+p.title} on:click={()=>pins=pins.filter(a=>a.url!==p.url)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>{/each}
-          <button class="quick-add" class:inline-add={pins.length>0} aria-label="Pin a site" title="Pin a site" on:click={()=>openPanel('pin')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>{#if !pins.length}<span>Pin a site</span>{/if}</button>
+          {#each pins as pin (pin.url)}
+            <div class="pin" role="group" on:pointerenter={(e)=>revealPinRemoval(e,pin.url)} on:pointerleave={hidePinRemoval}>
+              <button class="pin-main" title={(pin.folder?.join(' / ')||'')+' '+pin.url} on:click={()=>go(pin.url)}>
+                <b><SiteIcon url={pin.url} icon={pin.icon||pageIcons.get(siteKey(pin.url))||pin.defaultIcon} lookup/></b>
+                <span>{pin.title}</span>
+              </button>
+              <button type="button" class="remove-pin" class:revealed={revealedPin===pin.url}
+                title="Remove shortcut" aria-label={'Remove '+pin.title+' shortcut'} on:click={(e)=>askToRemove(pin,e.currentTarget)}>
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-outline-only d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 10v6m4-6v6"/><path data-icon-filled-only fill-rule="evenodd" d="M10 3a2 2 0 0 0-2 2v1H5a1 1 0 0 0 0 2h1l1 11a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-11h1a1 1 0 0 0 0-2h-3V5a2 2 0 0 0-2-2zm0 2h4v1h-4zm1 6a1 1 0 1 0-2 0v5a1 1 0 1 0 2 0zm4 0a1 1 0 1 0-2 0v5a1 1 0 1 0 2 0z"/></svg>
+              </button>
+            </div>
+          {/each}
+          <button class="quick-add" bind:this={addPinButton} aria-label="Pin a site" title="Pin a site" on:click={()=>openPanel('pin')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
         </div>
       </div>
     </section>
@@ -449,25 +617,37 @@ function keys(e:KeyboardEvent){
 <button class="split-divider" style:left={(splitRatio*100)+'%'} aria-label="Resize split view; use left and right arrows" on:pointerdown={resizeSplit} on:pointermove={resizeSplit} on:keydown={resizeByKey}></button>
 {/if}
   {#if panel==='settings'}
-<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" class:with-picker={settingsSection==='Appearance'&&background==='custom'} use:observeSheet bind:this={settingsSheet} tabindex="-1">
-    <Preferences bind:section={settingsSection} bind:layout bind:background bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:accent {importPins} {updateImage} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
+<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" use:observeSheet bind:this={settingsSheet} tabindex="-1">
+    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
   </div></div>
 {:else if panel==='pin'}
-<div class="main-overlay shortcut-overlay">
-    <section class="sheet shortcut-sheet">
+<div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}}>
+    <section class="sheet shortcut-sheet add-shortcut-sheet">
       <header class="sheet-head"><button class="icon-button" on:click={dismiss} aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button><h1>Add shortcut</h1></header>
 
       <form class="shortcut-form" on:submit|preventDefault={addPin}>
         <div class="shortcut-preview">
-          <span class="shortcut-icon">{#if pinIcon}<img src={pinIcon} alt=""/>{:else}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg>{/if}</span>
-          <div class="shortcut-text"><strong>{pinTitle.trim()||'Shortcut Name'}</strong><span>{pinHost}</span></div>
-          <label class="select-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>Select icon<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" on:change={(e)=>updateImage(e,'shortcut')}/></label>
+          <span class="shortcut-icon">{#if pinIcon}<img src={pinIcon} alt=""/>{:else if pinHost}<SiteIcon url={pinAddress} icon={(pinDetails?.url===pinAddress&&pinDetails.metadata.icon)||pageIcons.get(siteKey(pinAddress))} lookup={!native||pinDetails?.url===pinAddress}/>{:else}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg>{/if}</span>
+          <div class="shortcut-text"><strong>{pinTitle.trim()||pinSuggestion||'Shortcut preview'}</strong><span>{pinHost||'Enter a website address'}</span></div>
+          <label class="select-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle data-icon-fill="" cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>Select icon<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" on:change={(e)=>updateImage(e,'shortcut')}/></label>
         </div>
-        <label class="shortcut-field">Name <input class="shortcut-input" bind:value={pinTitle} maxlength="8" placeholder="Example"/></label>
         <label class="shortcut-field">Website address <input class="shortcut-input" bind:value={pinUrl} placeholder="example.com" required/></label>
-        <button class="create-button" type="submit">Create</button>
+        <label class="shortcut-field">Name (optional) <input class="shortcut-input" bind:value={pinTitle} maxlength="80" placeholder={pinSuggestion||'Use website name'}/></label>
+        <button class="create-button" type="submit" disabled={pinSaving}>{pinSaving?'Creating…':'Create'}</button>
       </form>
     </section>
+  </div>
+{:else if panel==='unpin'&&pendingRemoval}
+  <div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)finishRemoval(false);}}>
+    <div class="sheet shortcut-sheet removal-sheet" role="alertdialog" tabindex="-1" aria-modal="true"
+      aria-labelledby="remove-shortcut-title" aria-describedby="remove-shortcut-description" on:keydown={removalKeys}>
+      <h1 id="remove-shortcut-title">Remove shortcut?</h1>
+      <p id="remove-shortcut-description">“{pendingRemoval.title}” will be removed from your new tab page.</p>
+      <div class="removal-actions">
+        <button type="button" bind:this={cancelRemovalButton} on:click={()=>finishRemoval(false)}>Cancel</button>
+        <button type="button" class="confirm-remove" bind:this={confirmRemovalButton} on:click={()=>finishRemoval(true)}>Remove</button>
+      </div>
+    </div>
   </div>
 {:else if panel==='scan'}
 <div class="main-overlay shortcut-overlay" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}} role="presentation">
@@ -488,17 +668,16 @@ function keys(e:KeyboardEvent){
 <style>
 :global(*){box-sizing:border-box}
 :global(html){color-scheme:dark;background:#111214;color:#e7e9ec;font:13px/1.45 'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.browser :global(input),.browser :global(textarea){user-select:text}
 :global(body){margin:0;min-width:390px}
 :global(button),:global(input),:global(select){font:inherit;color:inherit}
 :global(button){cursor:pointer}
 :global(button:disabled){cursor:default;opacity:.35}
-:global(button:focus-visible),:global(input:focus-visible),:global(select:focus-visible){outline:2px solid #7d9db8;outline-offset:1px}
+:global(button:focus-visible),:global(input:focus-visible){outline:none;background-color:#454e59;color:#fff}
 :global(::-webkit-scrollbar){width:10px;height:10px}
 :global(::-webkit-scrollbar-thumb){background:#3a3d42;border:3px solid transparent;background-clip:content-box;border-radius:6px}
 :global(::-webkit-scrollbar-track){background:transparent}
-.browser{--bg:#15171a;--surface:#1c1e22;--surface-2:#25282d;--line:#30343a;--line-soft:#272a2f;--ink:#edf0f3;--muted:#a0a6ae;--accent:#91b5cf;display:grid;grid-template-columns:200px minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}
-.browser[data-accent=sage]{--accent:#9aaf92}
-.browser[data-accent=sand]{--accent:#c3a77e}
+.browser{user-select:none;--bg:#15171a;--surface:#1c1e22;--surface-2:#25282d;--line:#30343a;--line-soft:#272a2f;--ink:#edf0f3;--muted:#a0a6ae;--accent:#91b5cf;display:grid;grid-template-columns:200px minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden;background:var(--bg)}
 .browser.top{grid-template-columns:minmax(0,1fr);grid-template-rows:44px 38px minmax(0,1fr)}
 .browser.compact{grid-template-rows:38px minmax(0,1fr)}
 .browser.top.compact{grid-template-rows:38px 34px minmax(0,1fr)}
@@ -514,7 +693,7 @@ function keys(e:KeyboardEvent){
 .navigation button:disabled{opacity:.3}
 .address{display:flex;align-items:center;gap:7px;flex:1;min-width:0;height:30px;border:1px solid var(--line);border-radius:6px;padding:0 3px 0 9px;background:#141619;color:#9299a2;transition:border-color .12s,background-color .12s}
 .address:focus-within{border-color:#4c5661;background:#17181b}
-.address>svg{opacity:.65;flex:none}
+.address>svg{width:16px;height:16px;flex:none;opacity:.85}
 .address input{border:0;background:none;outline:none;min-width:45px;flex:1;height:28px;color:var(--ink);font-size:12.5px;padding:0}
 .address input::placeholder{color:#7d828a}
 .address input:focus-visible{outline:none}
@@ -535,6 +714,8 @@ function keys(e:KeyboardEvent){
 .tab-title{display:flex;flex:1;min-width:0;align-items:center;gap:7px;height:100%;text-align:left;padding:0 4px 0 8px;font-size:12.5px}
 .tab-title>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tab-icon{width:16px;height:16px;flex:none;display:grid;place-items:center;color:#aeb4bd;font-size:9.5px;font-weight:600;background:#2a2e34;border-radius:3px}
+.tab-brand-icon{width:100%;height:100%;object-fit:contain;display:block}
+.tab-icon:has(.tab-brand-icon){background:transparent}
 .tab-icon .icon{width:12px;height:12px;stroke-width:1.5}
 .close{width:22px;height:22px;display:grid;place-items:center;color:#a0a5ad;margin-right:3px;padding:0;opacity:0;transition:opacity .1s,color .1s}
 .close .icon{width:12px;height:12px}
@@ -582,13 +763,8 @@ main.website{overflow:hidden}
 .quick-add{flex:0 0 76px}
 .pin-main,.quick-add{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%;min-width:0;padding:8px 4px;border:0;background:transparent;border-radius:5px;color:#d9dce1;font-size:11px}
 .pin-main b{display:grid;place-items:center;width:42px;height:42px;border-radius:7px;background:#25282e;border:1px solid #33373d;color:#dfe3e8;font-size:15px;font-weight:600;transition:background-color .12s,border-color .12s;overflow:hidden}
-.pin-main b img{width:100%;height:100%;object-fit:cover;display:block}
 .pin-main:hover b{background:#2c3036;border-color:#3d4249}
-.pin-main span,.quick-add span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.remove-pin{position:absolute;top:2px;right:2px;width:18px;height:18px;display:grid;place-items:center;background:#202329;border:1px solid #3a3e45;border-radius:50%;color:#aeb3bb;opacity:0;padding:0;transition:opacity .1s,color .1s}
-.remove-pin .icon{width:9px;height:9px}
-.pin:hover .remove-pin,.pin:focus-within .remove-pin,.remove-pin:focus-visible{opacity:1}
-.remove-pin:hover{color:#fff}
+.pin-main span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sheet{width:min(460px,calc(100% - 40px));margin:clamp(40px,10vh,92px) auto}
 .sheet h1{font:600 22px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif;letter-spacing:-.015em;margin:0 0 18px}
 .sheet p{color:var(--muted);margin:0 0 14px}
@@ -609,7 +785,7 @@ main.website{overflow:hidden}
 .select-icon:hover{background:#2d3036;border-color:#454a52}
 .select-icon .icon{width:14px;height:14px}
 .select-icon input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
-.select-icon:focus-within{outline:2px solid #7d9db8;outline-offset:1px}
+
 .shortcut-input{width:100%;height:38px;background:#232529;border:1px solid #2d3035;border-radius:7px;padding:0 12px;font-size:12.5px;color:#eef0f2}
 .shortcut-input::placeholder{color:#8b9098}
 .shortcut-input:focus{border-color:#4b5660;outline:none}
@@ -620,10 +796,14 @@ main.website{overflow:hidden}
 .notice .text-button:hover{color:#fff}
 .home.scene{position:relative;isolation:isolate;background:#191b1e;color:#eef0f3;align-items:start}
 .scene.plain{background:#131416}
-.scene.fogline{background:#2a3b47 url('./courtyard.png') center/cover no-repeat}
+.scene.fogline{background:#2a3b47}
+.scene.fogline .scene-wallpaper{background:url('./courtyard.png') center/cover no-repeat}
 .scene-background{position:absolute;z-index:-1;inset:0;pointer-events:none;background:rgba(10,12,15,.28)}
 .scene-background::after{content:"";position:absolute;inset:0;background:rgba(11,13,16,.28)}
-.scene-background img{width:100%;height:100%;object-fit:cover;display:block;opacity:1}
+.scene-background{overflow:hidden}
+.scene-wallpaper{position:absolute;inset:0;transition:filter 200ms ease-out,transform 200ms ease-out}
+.scene-wallpaper img{width:100%;height:100%;object-fit:cover;display:block}
+.scene.blurred .scene-wallpaper{filter:blur(14px);transform:scale(1.09)}
 .scene.plain .scene-background{display:none}
 .scene .home-options{position:absolute;top:10px;right:10px;width:26px;height:26px;border:0;border-radius:5px;background:rgba(18,20,24,.62);color:#c8cdd4;opacity:.75;display:grid;place-items:center;transition:opacity .12s,background-color .12s}
 .scene .home-options:hover{opacity:1;background:rgba(30,33,38,.9)}
@@ -635,7 +815,6 @@ main.website{overflow:hidden}
 .scene .pin-main,.scene .quick-add{color:#e4e7eb}
 .scene .pin-main b{background:rgba(24,27,32,.82);border-color:rgba(255,255,255,.09);color:#eff2f5}
 .scene .pin-main:hover b{background:rgba(39,43,50,.9);border-color:rgba(255,255,255,.16)}
-.scene .remove-pin{background:rgba(22,25,30,.94);border-color:rgba(255,255,255,.15)}
 @media(max-width:680px){.browser{grid-template-columns:160px minmax(0,1fr)}.chrome{gap:4px;padding:0 6px}.wordmark{width:28px}.navigation button{width:26px}.home{padding-left:18px;padding-right:18px}.setup-panel{padding:22px}.sheet{width:calc(100% - 30px)}}
 @media (prefers-reduced-motion:reduce){:global(*){transition:none!important;animation:none!important;scroll-behavior:auto}}
 
@@ -672,7 +851,6 @@ main.website{overflow:hidden}
 .top .tab{height:30px}
 main{background:var(--canvas);margin:0 8px 8px 0;border-radius:var(--radius-panel)}
 .top main{margin-left:8px}
-main.website{border-radius:0}
 .home.scene{padding:clamp(84px,23vh,199px) 22px 32px;background-color:var(--canvas)}
 .scene-background{background:rgb(10 14 18 / .36)}
 .scene-background::after{display:none}
@@ -700,17 +878,19 @@ main.website{border-radius:0}
 .setup-actions,.shortcut-form{gap:12px}
 .primary,.create-button{height:34px;border:0;border-radius:8px;background:var(--accent);color:#14181b}
 .create-button:hover{background:var(--accent);filter:brightness(1.06)}
-.shortcut-sheet{max-width:390px;border-radius:14px;border:0;background:#222427;padding:22px 24px 24px}
-.shortcut-sheet .sheet-head{gap:8px;margin-bottom:16px}
+.shortcut-sheet{max-width:390px;border-radius:14px;border:0;background:#222427;padding:22px 16px 16px}
+.add-shortcut-sheet{padding-top:14px}
+.add-shortcut-sheet .sheet-head{gap:5px;margin-bottom:9px}
+.add-shortcut-sheet .sheet-head h1{font-size:17px;letter-spacing:-.01em}
 .sheet-head h1{font-size:21px;letter-spacing:-.02em}
 .sheet-head .icon-button{border:0;background:transparent;border-radius:8px}
 .sheet-head .icon-button:hover{background:var(--raised)}
 .shortcut-preview{border:0;border-radius:9px;background:var(--control)}
-.shortcut-icon{border-radius:8px;background:var(--raised)}
+.shortcut-icon{border-radius:var(--radius-control);background:var(--raised)}
 .shortcut-text span{color:var(--quiet)}
 .shortcut-form label.shortcut-field{display:grid;gap:4px;color:var(--quiet);font-size:12px}
 .shortcut-input{height:34px;border-radius:8px;background:#181a1c;border-color:var(--edge)}
-.shortcut-input:focus{border-color:var(--accent)}
+.shortcut-input:focus{background:var(--raised)}
 .select-icon{border-radius:7px;background:var(--raised);border-color:transparent}
 .create-button{width:auto;min-width:88px;align-self:flex-end;padding:0 14px}
 .notice{background:var(--control);border-color:var(--edge)}
@@ -722,42 +902,31 @@ main.website{border-radius:0}
 .scene .home-search:focus-within{border-color:#878b90}
 .scene .home-search>svg{opacity:.8;color:#c5c7ca}
 .scene .home-search input{height:38px;padding:0 9px}
-.scene .home-search button{width:27px;height:27px;color:#afb3b8;visibility:hidden}
-.scene .home-search:focus-within button,.scene .home-search button.show-go{visibility:visible}
+.scene .home-search button{width:27px;height:27px;color:#afb3b8;visibility:hidden;opacity:0;pointer-events:none;transition:opacity 150ms ease-out,visibility 150ms,background-color 120ms ease-out}
+.scene .home-search:focus-within button,.scene .home-search button.show-go{visibility:visible;opacity:1;pointer-events:auto}
 .scene .quick-grid{margin-top:19px;gap:5px}
 .scene .pin,.scene .quick-add{width:70px;flex-basis:70px}
 .scene .pin-main,.scene .quick-add{gap:5px;padding-top:7px;padding-bottom:7px;font-weight:500}
 .scene .pin-main b{width:38px;height:38px;border-radius:9px}
 .scene .pin-main b{background:#292b2e;border-color:#42454a;color:#f1f2f3;font-weight:500}
 .scene .pin-main:hover b{background:#35383c;border-color:#696c71}
-.scene .remove-pin{top:2px;right:8px;width:21px;height:21px;background:#242629;border:1px solid #565960;color:#d7dade;pointer-events:none}
-.scene .pin:hover .remove-pin,.scene .pin:focus-within .remove-pin{pointer-events:auto}
-.scene .remove-pin:hover{background:#37393d;border-color:#75787d;color:#fff}
-.scene .remove-pin .icon{width:11px;height:11px}
 
 /* In-window sheets leave the active website alive and visible. */
 .main-overlay{position:absolute;z-index:4;inset:0;display:grid;place-items:center;pointer-events:none}
 .shortcut-overlay{background:rgb(11 13 15 / .50);pointer-events:auto}
 .shortcut-overlay .shortcut-sheet{pointer-events:auto;margin:0;max-height:calc(100% - 26px);overflow:auto;box-shadow:0 12px 34px rgb(0 0 0 / .32)}
-.settings-overlay{justify-items:end;align-items:stretch}
-.settings-sheet{width:min(680px,72%);min-width:min(420px,100%);height:100%;overflow:auto;pointer-events:auto;background:var(--canvas);border-left:1px solid var(--edge);border-radius:12px 0 0 12px;box-shadow:-8px 0 25px rgb(0 0 0 / .18)}
-.settings-sheet :global(.preferences){grid-template-columns:146px minmax(0,1fr)}
-.settings-sheet :global(.pref-body){width:calc(100% - 24px);margin:22px auto 28px}
-.settings-sheet :global(.pref-body h1){font-size:23px}
-.settings-sheet :global(.image-actions){flex-wrap:wrap;justify-content:flex-end}
-main.website .settings-sheet{border-radius:0 0 10px 0}
 main>.notice{z-index:5}
 
 
 .browser{--drift-ease:cubic-bezier(.2,.8,.2,1)}
 .settings-overlay{justify-items:center;align-items:center}
 .settings-sheet,main.website .settings-sheet{
- width:min(640px,calc(100% - 30px));min-width:0;height:min(520px,calc(100% - 28px));
- border:1px solid #44474d;border-radius:14px;box-shadow:0 15px 44px rgb(0 0 0/.30);
- overflow:auto;animation:drift-panel-in 210ms var(--drift-ease) both
+ width:min(688px,calc(100% - 30px));height:min(524px,calc(100% - 28px));
+ pointer-events:auto;container-type:inline-size;
+ border:0;border-radius:14px;box-shadow:0 15px 44px rgb(0 0 0/.30);
+ overflow:hidden;animation:drift-panel-in 210ms var(--drift-ease) both
 }
 main.website .settings-sheet{box-shadow:none;animation:drift-panel-cover 180ms var(--drift-ease) both}
-.settings-sheet :global(.preferences){min-height:100%}
 .settings-overlay:not(.over-site){background:rgb(10 12 14/.36);animation:drift-fade 180ms ease-out both}
 .shortcut-overlay .shortcut-sheet{animation:drift-panel-in 220ms var(--drift-ease) both}
 .tab{border-radius:9px;transition:background-color 155ms var(--drift-ease),color 130ms ease-out;animation:drift-tab-in 175ms var(--drift-ease) both}
@@ -783,27 +952,20 @@ main.website .settings-sheet{box-shadow:none;animation:drift-panel-cover 180ms v
 .browser.minimal .chrome{animation:drift-reveal 165ms var(--drift-ease) both}
 .browser.minimal:not(.top) main,.browser.minimal:not(.top) .tab-zone{margin-top:8px}
 .browser.minimal:not(.top).address-open main,.browser.minimal:not(.top).address-open .tab-zone{margin-top:0}
-.compact-actions{display:flex;align-items:center;gap:3px;flex:none}
-.compact-actions .navigation button,.compact-address{height:28px;width:27px;display:grid;place-items:center;padding:0}
+.compact-actions{display:flex;align-items:center;gap:2px;flex:none}
+.compact-actions .navigation button,.compact-address{height:28px;width:27px;display:grid;place-items:center;padding:0;color:var(--quiet)}
 .compact-actions button:hover:not(:disabled){background:var(--raised)}
-.compact-address{color:var(--quiet)}
+.tab-zone .tab-home{display:grid;place-items:center;flex:none;width:27px;height:28px;padding:0;color:var(--quiet)}
+.tab-zone .tab-home:hover{background:var(--raised);color:var(--ink)}
+.tab-zone .tab-home:focus-visible{background:#454e59;color:#fff}
+.rail-head:has(.tab-home){gap:6px;padding-left:0}
+.rail-head:has(.tab-home) > span{flex:1}
 .browser.minimal .rail-head{gap:4px;padding-left:6px;margin:3px 0 1px}
 .browser.minimal .rail-head span:not(.mini-profile-label){flex:1}
 .tab-zone .profile-button{width:26px;height:26px;flex:none;border-radius:50%;display:grid;place-items:center;background:var(--raised);color:var(--ink);padding:0;overflow:hidden;font-size:11px;font-weight:600}
 .tab-zone .profile-button:hover{background:#41454b}
-.browser.minimal.top .tab-zone{padding-top:3px}
+.browser.minimal.top:not(.address-open) .tab-zone{padding-top:1px}
 .browser.minimal.top .tab-zone .profile-button{margin-left:auto}
-
-.settings-sheet,main.website .settings-sheet{overflow:hidden}
-.settings-sheet :global(.preferences){height:100%;min-height:0;grid-template-rows:minmax(0,1fr)}
-.settings-sheet :global(.pref-body){
- min-height:0;margin:0 auto;padding:20px 2px 15px;overflow:auto;overscroll-behavior:contain
-}
-.settings-sheet :global(.pref-body header){margin-bottom:16px}
-.settings-sheet :global(.pref-body h2){margin-top:19px}
-.settings-sheet :global(.setting-line){min-height:39px}
-.settings-sheet :global(.option){padding-block:7px}
-
 
 /* Keep the new-tab controls centered inside the inset wallpaper. */
 main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--radius-panel)}
@@ -825,7 +987,6 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
  flex-direction:row;align-items:center;justify-content:flex-start;gap:7px;
  height:33px;padding:0 9px;border-radius:8px;font-size:12px;color:#eceef0
 }
-.scene .pin-main{padding-right:31px}
 .scene .quick-add{background:#222428}
 .scene .pin-main:hover,.scene .quick-add:hover{background:#313438}
 .scene .pin-main b{
@@ -833,29 +994,9 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
  color:#f1f2f3;font-size:11px;flex:none
 }
 .scene .pin-main:hover b{background:#393c41}
-.scene .remove-pin{
- top:6px;right:6px;width:21px;height:21px;border:0;border-radius:5px;background:transparent;color:#c1c4c8
-}
-.scene .remove-pin:hover{background:#4a4d52;color:#f5f5f6}
 
 .browser{padding-block-start:7px}
-.settings-sheet.with-picker,main.website .settings-sheet.with-picker{height:min(585px,calc(100% - 28px))}
-@media(max-height:680px){
- .settings-sheet.with-picker :global(.pref-body){padding-block:14px 9px}
- .settings-sheet.with-picker :global(.pref-body header){margin-bottom:9px}
- .settings-sheet.with-picker :global(.pref-body h2){margin-top:12px;margin-bottom:5px}
- .settings-sheet.with-picker :global(.option){padding-block:4px}
- .settings-sheet.with-picker :global(.sample){height:30px}
- .settings-sheet.with-picker :global(.setting-line){min-height:35px;padding-block:4px}
- .settings-sheet.with-picker :global(.pref-group > .file-button){margin-block:4px 5px}
-}
-@media(max-height:575px){
- .settings-sheet.with-picker :global(.option-text > span){display:none}
- .settings-sheet.with-picker :global(.setting-line small){display:none}
-}
-@media(max-width:520px){
- .settings-sheet :global(.preferences){grid-template-columns:48px minmax(0,1fr)}
-}
+.browser.minimal.top:not(.address-open){padding-block-start:2px}
 .wordmark img,.setup-brand img{object-fit:contain;aspect-ratio:1;height:auto;display:block}
 
 .profile-actions{display:flex;align-items:center;gap:5px;flex:none}
@@ -865,7 +1006,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .downloads-sheet{position:fixed;z-index:13;width:min(324px,calc(100vw - 24px));max-height:var(--available,70vh);background:var(--frame);color:var(--ink);border:1px solid var(--edge);border-radius:13px;overflow:auto}
 .downloads-sheet:focus,.settings-sheet:focus,.tab-menu:focus{outline:none}
 .downloads-button:focus,.tab-menu button:focus,.split-divider:focus{outline:none}
-.downloads-button:focus-visible{box-shadow:inset 0 0 0 1px #777f89}
+.downloads-button:focus-visible{background:#454e59;color:#fff}
 .split-divider:focus-visible::after{background:#aab0b7}
 .tab.sleeping .tab-title{color:var(--quiet)}
 .sleep-empty{height:100%;display:grid;align-content:center;justify-items:center;gap:8px}
@@ -878,7 +1019,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .tab-menu button .icon{width:15px;height:15px;flex:none;color:var(--quiet)}
 .tab-menu button:not(:disabled):hover{background:var(--raised)}
 .tab-menu button:focus-visible{background:#41454a;color:#fff;outline:none;box-shadow:none}
-@media(forced-colors:active){.tab-menu button:focus-visible{outline:1px solid Highlight;outline-offset:-2px}}
+@media(forced-colors:active){.tab-menu button:focus-visible{forced-color-adjust:none;background:Highlight;color:HighlightText}}
 .tab-menu button:disabled{opacity:.5}
 
 /* Windows caption controls share the existing browser chrome. */
@@ -887,7 +1028,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .caption-buttons button svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .caption-buttons button:hover,.side-caption .caption-buttons button:hover{background:var(--raised);color:var(--ink)}
 .caption-buttons .caption-close:hover,.side-caption .caption-close:hover{background:#a62e39;color:#fff}
-.caption-buttons button:focus-visible{outline:1px solid currentColor;outline-offset:-2px}
+.caption-buttons button:focus-visible{background:#454e59;color:#fff}
 .caption-drag{min-width:24px;align-self:stretch;flex:none;user-select:none}
 .browser.minimal.top .tab-zone .profile-actions{margin-left:0}
 .browser:not(.native-frame).minimal.top .tab-zone .profile-actions,.browser.minimal.top.address-open .tab-zone .profile-actions{margin-left:auto}
@@ -910,18 +1051,40 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 }
 .chrome{gap:8px}
 .navigation{gap:1px}
-.navigation .icon,.compact-address .icon{width:15px;height:15px}
+.navigation .icon,.compact-address .icon,.tab-home .icon{width:20px;height:20px}
+/* Balance the larger circular glyphs within the same toolbar icon box. */
+.navigation .reload-icon,.compact-address .icon{padding:1px}
+.compact-actions .navigation button:disabled{opacity:.5}
+@media(max-width:820px){
+ .browser.minimal:not(.top) .compact-actions :is(.navigation button,.compact-address,.tab-home){width:25px}
+}
 .address{gap:7px;border-radius:8px;padding-inline-start:10px}
 .address:hover:not(:focus-within){background:#1c1e21}
 .address:has(input:focus-visible){background:#25282c}
 .address input,.scene .home-search input{caret-color:var(--accent)}
+.compact-toolbar {position:relative;flex:none;min-width:0}
+.compact-toolbar.crossfade .compact-actions {transition:opacity 150ms ease-out}
+.inline-address:not(.top) .compact-toolbar .compact-actions {opacity:0;pointer-events:none}
+.inline-address-slot {
+ display:flex;align-items:center;min-width:0;overflow:hidden;opacity:0;pointer-events:none;
+ transition:opacity 150ms ease-out
+}
+.inline-address-slot.shown {opacity:1;pointer-events:auto}
+.inline-address-slot .address {height:28px;min-width:0;gap:5px;padding-inline-start:7px}
+.inline-address-slot .address input {min-width:0;height:100%}
+.top .inline-address-slot {
+ flex:0 1 0px;margin-inline-end:-6px;
+ transition:flex-basis 190ms var(--drift-ease),margin-inline-end 190ms var(--drift-ease),opacity 150ms ease-out
+}
+.top .inline-address-slot.shown {flex-basis:clamp(145px,24vw,330px);margin-inline-end:0}
+.compact-toolbar .inline-address-slot {position:absolute;inset:0}
 .tab{height:32px;border-radius:7px;animation:none}
 .top .tab{width:clamp(112px,13.5vw,180px);height:28px}
 .tab.active{background:var(--raised);box-shadow:none}
 .tab:hover:not(.active){background:var(--hover);color:var(--ink)}
 .tab-title{gap:7px;padding-inline-start:8px;font-size:12.5px}
 .tab.active .tab-title{font-weight:600}
-.tab-title:focus-visible,.close:focus-visible{outline-offset:-2px}
+.tab-title:focus-visible,.close:focus-visible{background:#454e59;color:#fff}
 .tab-icon{width:15px;height:15px}
 .close{margin-right:4px}
 .chrome button:not(:disabled):active,.new-top:active,.rail-head button:active{transform:none}
@@ -937,33 +1100,54 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .scene .home-search:focus-within{background:#2d3034}
 .scene .home-search input{height:100%;padding-inline:10px 5px;font-size:13.5px;letter-spacing:0}
 .scene .home-search input::placeholder{color:#bdc2c8}
-.scene .home-search>svg{opacity:1;color:#aeb5be}
-.scene .quick-grid{gap:5px;margin-top:12px;align-items:center}
+.scene .home-search>svg{width:20px;height:20px;opacity:1;color:#aeb5be}
+.scene .quick-grid{
+ --shortcut-height:36px;--shortcut-icon-size:21px;--shortcut-icon-inset:8px;
+ gap:6px;margin-top:12px;align-items:center
+}
 .scene .pin{background:transparent}
-.scene .pin-main,.scene .quick-add{height:31px;border-radius:7px;gap:6px;background:#24262a;transition:background-color var(--ui-motion),color var(--ui-motion)}
-.scene .pin-main{padding-inline:6px 28px}
+.scene .pin-main,.scene .quick-add{height:var(--shortcut-height);border-radius:7px;gap:7px;background:#24262a;transition:background-color var(--ui-motion),color var(--ui-motion)}
+.scene .pin-main{padding-inline:var(--shortcut-icon-inset) 11px;font-size:13px}
+.scene .remove-pin{
+ position:absolute;inset:50% auto auto var(--shortcut-icon-inset);transform:translateY(-50%);
+ display:grid;place-items:center;width:var(--shortcut-icon-size);height:var(--shortcut-icon-size);padding:0;border:0;border-radius:4px;
+ background:#593533;color:#ffe4df;opacity:0;pointer-events:none;
+ transition:opacity 150ms ease-out,background-color 130ms ease-out
+}
+.scene .remove-pin.revealed,.scene .remove-pin:focus-visible{opacity:1;pointer-events:auto}
+.scene .remove-pin:hover,.scene .remove-pin:focus-visible{background:#854945;color:#fff}
+.scene .remove-pin .icon{width:16px;height:16px}
+.scene .pin-main b{transition:opacity 150ms ease-out,background-color 130ms ease-out}
+.scene .pin:has(.remove-pin:is(.revealed,:focus-visible)) .pin-main b{opacity:0}
+.removal-sheet h1{font-size:19px;margin-bottom:8px}
+.removal-sheet p{overflow-wrap:anywhere}
+.removal-actions{display:flex;justify-content:flex-end;gap:7px}
+.removal-actions button{min-height:32px;border:0;border-radius:6px;padding:0 12px;background:var(--raised)}
+.removal-actions button:hover,.removal-actions button:focus-visible{background:#55575a}
+.removal-actions .confirm-remove{background:#724340}
+.removal-actions .confirm-remove:hover,.removal-actions .confirm-remove:focus-visible{background:#92544f}
 .scene .pin-main:hover,.scene .quick-add:hover{background:#35383d}
-.scene .pin-main b,.scene .pin-main:hover b{width:18px;height:18px;border-radius:4px;background:#393c41}
+.scene .pin-main b,.scene .pin-main:hover b{width:var(--shortcut-icon-size);height:var(--shortcut-icon-size);border-radius:4px;background:#393c41}
+.scene .pin-main b:has(:global(img)),.shortcut-icon:has(:global(img)){background:transparent}
 .scene .pin-main:active b{transform:none}
-.scene .quick-add{padding-inline:8px;width:auto;justify-content:center}
-.scene .quick-add.inline-add{width:31px;padding:0}
-.scene .quick-add .icon,.scene .remove-pin .icon{width:13px;height:13px}
-.scene .remove-pin{top:5px;right:4px}
+.scene .quick-add{display:grid;place-content:center;place-items:center;width:var(--shortcut-height);padding:0}
+.scene .quick-add .icon{display:block;width:18px;height:18px}
 .scene .home-options,.scene .wallpaper-actions button,.scene .wallpaper-actions .home-options{background:#272a2e;color:#dce0e4;transition:background-color var(--ui-motion),color var(--ui-motion)}
 .scene .home-options:hover,.scene .wallpaper-actions button:hover,.scene .wallpaper-actions .downloads-button[aria-expanded=true]{background:#3b3e43;color:var(--ink)}
 .scene .home-options .icon,.scene .wallpaper-actions .icon{width:16px;height:16px}
-.settings-sheet,main.website .settings-sheet{border-color:var(--edge);box-shadow:none;border-radius:12px}
-.settings-sheet :global(.pref-body h1),.sheet-head h1,.setup h1{font-size:21px;letter-spacing:-.02em}
-.shortcut-sheet,.downloads-sheet,.tab-menu{background:var(--panel);border:1px solid var(--edge)}
-.shortcut-overlay .shortcut-sheet{box-shadow:none;border-radius:12px}
+.settings-sheet,main.website .settings-sheet{box-shadow:none;border-radius:var(--radius-panel)}
+.sheet-head h1,.setup h1{font-size:21px;letter-spacing:-.02em}
+.downloads-sheet,.tab-menu{background:var(--panel);border:1px solid var(--edge)}
+.shortcut-overlay .shortcut-sheet{background:var(--panel);border:0;box-shadow:none;border-radius:var(--radius-panel)}
 .shortcut-preview{padding:5px 0;background:transparent;margin-bottom:2px}
+.select-icon,.shortcut-input,.create-button{border:0;border-radius:var(--radius-control)}
 .select-icon{background:var(--control)}
-.select-icon:focus-within,.shortcut-input:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+.select-icon:focus-within,.shortcut-input:focus-visible{background:#454e59;color:#fff}
 .downloads-sheet,.tab-menu{border-radius:10px}
 .tab-menu button{min-height:31px;transition:background-color var(--ui-motion),color var(--ui-motion)}
 .split-divider::after{transition:background-color var(--ui-motion)}
 @media(max-width:680px){.chrome{gap:4px;padding-inline:6px}.navigation button{width:26px}}
-@media(forced-colors:active){.address:focus-within,.scene .home-search:focus-within{outline:1px solid Highlight}}
+@media(forced-colors:active){.address:focus-within,.scene .home-search:focus-within,:global(button:focus-visible),:global(input:focus-visible){forced-color-adjust:none;background:Highlight;color:HighlightText}}
 
 .shortcut-overlay .qr-sheet{max-width:690px;width:min(690px,calc(100% - 24px));padding:0;overscroll-behavior:contain;animation:drift-panel-cover 150ms ease-out both}
 .capture-message{padding:10px 18px 0;margin:0;font-size:12px}

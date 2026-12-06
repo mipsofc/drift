@@ -1,8 +1,38 @@
 <script lang="ts">
+import {tick} from 'svelte';
 import About from './About.svelte';
+import type {HistoryEntry} from './history';
+
+export let historyEntries:HistoryEntry[]=[];
+export let clearHistory:()=>boolean;
+export let openHistoryEntry:(url:string)=>void;
+let confirmClear=false;
+let clearButton:HTMLButtonElement;
+let cancelButton:HTMLButtonElement;
+let emptyMessage:HTMLParagraphElement;
+const visitDate=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
+const visitTime=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
+
+function setClearConfirmation(show:boolean){
+  confirmClear=show;
+  void tick().then(()=> (show?cancelButton:clearButton)?.focus());
+}
+
+function eraseHistory(){
+  if(!clearHistory())return;
+  confirmClear=false;
+  void tick().then(()=>emptyMessage?.focus());
+}
+
+function historyHost(url:string){
+  return new URL(url).hostname.replace(/^www\./,'');
+}
+
+$: if(section!=='History')confirmClear=false;
 export let section='Appearance';
 export let layout:'side'|'top'='side';
 export let background='wallpaper';
+export let blurBackground=false;
 export let wallpaper='';
 export let profileName='';
 export let avatar='';
@@ -10,24 +40,34 @@ export let banner='';
 export let engine='google';
 export let density='comfortable';
 export let toolbar='standard';
-export let accent='ice';
+export let iconStyle='outline';
 export let importPins:()=>void;
 export let dismiss:()=>void;
 export let updateImage:(event:Event,kind:'wallpaper'|'avatar'|'banner'|'shortcut')=>void;
 export let pinCount=0;
-const sections=[{name:'Appearance',icon:'appearance'},{name:'Shortcuts',icon:'grid'},{name:'Search',icon:'search'},{name:'Profile',icon:'profile'},{name:'About',icon:'info'}];
+const sections=[{name:'Appearance',icon:'appearance'},{name:'Shortcuts',icon:'grid'},{name:'Search',icon:'search'},{name:'History',icon:'history'},{name:'Profile',icon:'profile'},{name:'About',icon:'info'}];
 const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard photo'},{key:'custom',title:'Custom image',hint:'Choose a photo from your computer.'},{key:'plain',title:'Plain',hint:'Solid dark background'}];
 </script>
+
+{#snippet choices(label: string, options: Record<string, string>, value: string, choose: (key: string) => void)}
+  <div class="segments" role="group" aria-label={label}>
+    {#each Object.entries(options) as [key, text] (key)}
+      <button type="button" aria-pressed={value===key} on:click={()=>choose(key)}>{text}</button>
+    {/each}
+  </div>
+{/snippet}
+
 <section class="preferences" aria-label="Drift settings">
   <nav aria-label="Settings sections" class="pref-nav">
-    <button class="pref-back" on:click={dismiss} aria-label="Close settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg><span>Back</span></button>
+    <div class="pref-nav-title" aria-hidden="true">Settings</div>
     {#each sections as item}
-      <button class:selected={section===item.name} aria-label={item.name} aria-current={section===item.name?'page':undefined} on:click={()=>section=item.name}>
+      <button class:selected={section===item.name} aria-label={item.name} title={item.name} aria-current={section===item.name?'page':undefined} on:click={()=>section=item.name}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          {#if item.icon==='appearance'}<rect x="4" y="5" width="16" height="14" rx="2"/><path d="m4 15 5-5 4 4 3-2 4 4"/>
-          {:else if item.icon==='grid'}<rect x="5" y="5" width="5" height="5" rx="1"/><rect x="14" y="5" width="5" height="5" rx="1"/><rect x="5" y="14" width="5" height="5" rx="1"/><rect x="14" y="14" width="5" height="5" rx="1"/>
-          {:else if item.icon==='search'}<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>
-          {:else if item.icon==="info"}<circle cx="12" cy="12" r="8"/><path d="M12 12v4m0-8h.01"/>{:else}<circle cx="12" cy="9" r="3"/><path d="M6 19v-1.5a6 5 0 0 1 12 0V19"/>
+          {#if item.icon==='appearance'}<rect x="4" y="5" width="16" height="14" rx="2.5"/><path data-icon-fill="" d="m4 15 5-5 4 4 3-2 4 4v.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/>
+          {:else if item.icon==='grid'}<rect x="5" y="5" width="5" height="5" rx="1.25" data-icon-fill=""/><rect x="14" y="5" width="5" height="5" rx="1.25" data-icon-fill=""/><rect x="5" y="14" width="5" height="5" rx="1.25" data-icon-fill=""/><rect x="14" y="14" width="5" height="5" rx="1.25" data-icon-fill=""/>
+          {:else if item.icon==='search'}<circle data-icon-fill="" cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>
+          {:else if item.icon==='history'}<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>
+          {:else if item.icon==="info"}<circle cx="12" cy="12" r="8"/><path d="M12 12v4m0-8h.01"/>{:else}<circle data-icon-fill="" cx="12" cy="9" r="3"/><path data-icon-outline-only d="M6 19v-1.5a6 5 0 0 1 12 0V19"/><path data-icon-filled-only d="M5 19a7 5.5 0 0 1 14 0 1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/>
           {/if}
         </svg>
         <span>{item.name}</span>
@@ -35,35 +75,93 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
     {/each}
   </nav>
   <div class="pref-body">
-    {#if section!=='About'}<header><h1>{section}</h1></header>{/if}
+    <header class="pref-header">
+      <h1>{section}</h1>
+      <button class="pref-close" on:click={dismiss} aria-label="Close settings" title="Close settings (Esc)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
     {#if section==='Appearance'}
-      <h2>Background</h2>
-      <div class="pref-group">
+      <h2>New tab background</h2>
+      <div class="background-options">
         {#each variations as v}
           <button class="option" on:click={()=>background=v.key} aria-pressed={background===v.key}>
             <span class={'sample '+v.key}>{#if v.key==='custom'&&wallpaper}<img src={wallpaper} alt="" />{/if}</span>
             <span class="option-text"><strong>{v.title}</strong><span>{v.hint}</span></span>
-            <span class:checked={background===v.key} class="radio" aria-hidden="true"></span>
+            <span class="choice-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 8 2.5 2.5L12 5"/></svg></span>
           </button>
         {/each}
-        {#if background==='custom'}<label class="file-button">Choose background<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" on:change={(e)=>updateImage(e,'wallpaper')} /></label>{/if}
       </div>
-      <h2>Layout</h2>
+      {#if background==='custom'}<label class="file-button">Choose background<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" on:change={(e)=>updateImage(e,'wallpaper')} /></label>{/if}
+      <div class="setting-line wallpaper-blur">
+        <span>Blur wallpaper</span>
+        {@render choices('Blur wallpaper', {off:'Off', on:'On'}, blurBackground?'on':'off', value=>blurBackground=value==='on')}
+      </div>
+      <h2>Browser layout</h2>
       <div class="pref-group">
-        <label class="setting-line"><span>Tabs</span><select bind:value={layout}><option value="side">Side</option><option value="top">Top</option></select></label>
-        <label class="setting-line"><span>Toolbar</span><select bind:value={toolbar}><option value="standard">Standard</option><option value="minimal">Minimal</option></select></label>
-        <label class="setting-line"><span>Toolbar spacing</span><select bind:value={density}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
-        <label class="setting-line"><span>Accent</span><select bind:value={accent}><option value="ice">Ice blue</option><option value="sage">Sage</option><option value="sand">Sand</option></select></label>
+        <div class="setting-line">
+          <span>Tabs</span>
+          {@render choices('Tabs', {side:'Side', top:'Top'}, layout, (key)=>layout=key==='top'?'top':'side')}
+        </div>
+        <div class="setting-line">
+          <span>Toolbar</span>
+          {@render choices('Toolbar', {standard:'Standard', minimal:'Minimal'}, toolbar, (key)=>toolbar=key)}
+        </div>
+        <div class="setting-line">
+          <span>Toolbar spacing</span>
+          {@render choices('Toolbar spacing', {comfortable:'Comfortable', compact:'Compact'}, density, (key)=>density=key)}
+        </div>
+        <div class="setting-line">
+          <span>Icon style</span>
+          {@render choices('Icon style', {outline:'Outline', filled:'Filled'}, iconStyle, (key)=>iconStyle=key)}
+        </div>
       </div>
     {:else if section==='Shortcuts'}
       <div class="pref-group">
         <div class="setting-line"><span><strong>Saved sites</strong><small>{pinCount} {pinCount===1?'shortcut':'shortcuts'} on your new-tab page</small></span></div>
         <div class="setting-line"><span><strong>Import bookmarks</strong><small>Choose an HTML export from another browser.</small></span><button class="secondary" on:click={importPins}>Import</button></div>
       </div>
+    {:else if section==='History'}
+      {#if historyEntries.length}
+        {#if confirmClear}
+          <div class="history-clear">
+            <div>
+              <strong>Clear browsing history?</strong>
+              <p>This removes all saved visits and searches from this list.</p>
+            </div>
+            <div class="history-actions">
+              <button type="button" class="secondary" bind:this={cancelButton} on:click={()=>setClearConfirmation(false)}>Cancel</button>
+              <button type="button" class="secondary clear-confirm" on:click={eraseHistory}>Clear history</button>
+            </div>
+          </div>
+        {:else}
+          <div class="history-toolbar">
+            <span>{historyEntries.length} {historyEntries.length===1?'entry':'entries'}</span>
+            <button type="button" class="secondary" bind:this={clearButton} on:click={()=>setClearConfirmation(true)}>Clear history</button>
+          </div>
+        {/if}
+        <ul class="history-list" aria-label="Browsing history">
+          {#each historyEntries as entry (entry.url)}
+            <li>
+              <button type="button" class="history-entry" title={entry.url} on:click={()=>openHistoryEntry(entry.url)}>
+                <span class="history-detail"><strong>{entry.title}</strong><small>{historyHost(entry.url)}</small></span>
+                <span class="history-date"><time datetime={new Date(entry.visitedAt).toISOString()}>{visitDate.format(entry.visitedAt)}<small>{visitTime.format(entry.visitedAt)}</small></time></span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="history-empty" tabindex="-1" bind:this={emptyMessage}><strong>No browsing history yet</strong><span>Sites and searches you open in Drift will appear here.</span></p>
+      {/if}
     {:else if section==='About'}
       <About />
     {:else if section==='Search'}
-      <div class="pref-group"><label class="setting-line"><span><strong>Default search engine</strong><small>Used in the address bar and on new tabs.</small></span><select bind:value={engine}><option value="google">Google</option><option value="duckduckgo">DuckDuckGo</option><option value="bing">Bing</option></select></label></div>
+      <div class="pref-group">
+        <div class="setting-line search-setting">
+          <span><strong>Default search engine</strong><small>Used in the address bar and on new tabs.</small></span>
+          {@render choices('Default search engine', {google:'Google', duckduckgo:'DuckDuckGo', bing:'Bing'}, engine, (key)=>engine=key)}
+        </div>
+      </div>
     {:else}
       <div class="profile-card">
         <div class="banner">{#if banner}<img src={banner} alt="Profile banner"/>{/if}</div>
@@ -78,99 +176,230 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
   </div>
 </section>
 <style>
-.preferences{--settings-ink:#eceef0;--settings-muted:#a5a9af;--settings-surface:#18191b;--settings-side:#151618;--settings-divider:#2d2f33;--settings-hover:#212326;--settings-selected:#27292d;--settings-focus:#a9c9de;min-height:100%;display:grid;grid-template-columns:172px minmax(0,1fr);color:var(--settings-ink);background:var(--settings-surface);color-scheme:dark}
-.pref-nav{padding:19px 10px;display:flex;align-items:stretch;flex-direction:column;gap:2px;background:var(--settings-side);border-right:1px solid var(--settings-divider)}
-.pref-nav button{display:flex;align-items:center;gap:9px;min-height:34px;padding:6px 9px;text-align:left;border:0;border-radius:5px;background:transparent;color:var(--settings-muted);font-size:13px;transition:background-color 120ms ease-out,color 120ms ease-out}
-.pref-nav button:hover,.option:hover{background:var(--settings-hover);color:var(--settings-ink)}
-.pref-nav button.selected{background:var(--settings-selected);color:var(--settings-ink);font-weight:600}
-.pref-nav .pref-back{margin-bottom:12px}
-.pref-nav svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6}
-.pref-body{width:min(calc(100% - 64px),600px);margin:38px auto 52px;min-width:0}
-.pref-body header{margin-bottom:25px}
-h1{font:600 24px/1.25 'Segoe UI Variable Display','Segoe UI',sans-serif;letter-spacing:-.025em;margin:0}
-h2{font-size:13px;color:var(--settings-ink);font-weight:600;margin:26px 0 7px}
-.pref-group{display:flex;flex-direction:column;border-top:1px solid var(--settings-divider);border-bottom:1px solid var(--settings-divider)}
-.option{display:grid;align-items:center;text-align:left;width:100%;grid-template-columns:76px minmax(0,1fr) 16px;gap:13px;border:0;background:transparent;padding:8px 9px;border-radius:0;transition:background-color 120ms ease-out}
-.option+.option,.setting-line+.setting-line{border-top:1px solid var(--settings-divider)}
-.option-text{display:grid;gap:3px}
-.option-text strong,.setting-line strong{font-size:13px;font-weight:600;color:var(--settings-ink)}
-.option-text>span,.setting-line small{display:block;color:var(--settings-muted);font-size:12px;line-height:1.4}
-.sample{display:block;height:37px;border-radius:4px;overflow:hidden;background:#27292d;border:1px solid #3d4045}
-.sample.wallpaper{background:#22353f url('./courtyard.png') center/cover}
-.sample.custom{background:#35383d}
-.sample.plain{background:#121315}
-.sample img,.banner img,.avatar img{width:100%;height:100%;object-fit:cover;display:block}
-.radio{display:grid;place-items:center;width:15px;height:15px;border:1px solid #737981;border-radius:50%}
-.radio.checked{border-color:var(--accent,var(--settings-focus))}
-.radio.checked::after{content:'';width:7px;height:7px;border-radius:50%;background:var(--accent,var(--settings-focus))}
-.setting-line{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:42px;padding:7px 9px;color:var(--settings-ink);font-size:13px}
-.setting-line small{margin-top:3px}
-.setting-line select,.setting-line input:not([type=file]),.file-button,.secondary{height:28px;background:var(--settings-selected);color:var(--settings-ink);border:1px solid #3d4045;border-radius:5px;padding:0 8px;font:inherit;font-size:12px}
-.setting-line select,.setting-line input:not([type=file]){max-width:48%}
-.file-button,.secondary{position:relative;display:inline-flex;align-items:center;padding:0 10px;cursor:pointer;white-space:nowrap;transition:background-color 120ms ease-out}
-.file-button:hover,.secondary:hover{background:#313439}
-.pref-group>.file-button{align-self:flex-start;margin:6px 9px 10px}
-.file-button input{position:absolute;opacity:0;inset:0;width:100%;cursor:pointer}
-.preferences :is(button,select,input):focus-visible,.file-button:focus-within{outline:2px solid var(--settings-focus);outline-offset:2px}
-.option:focus-visible{outline-offset:-3px}
-.profile-card{background:#1e2023;border-radius:5px;overflow:hidden;margin-bottom:16px}
-.banner{height:74px;background:#2b2d31}
-.profile-id{display:flex;gap:9px;align-items:center;padding:0 12px 10px;margin-top:-16px}
-.profile-id strong{margin-top:16px;font-weight:600;font-size:13px}
-.avatar{display:grid;place-items:center;position:relative;width:42px;height:42px;flex:none;background:#34363a;color:var(--settings-ink);border:3px solid #1e2023;border-radius:50%;overflow:hidden;font-size:16px}
-.image-actions{display:flex;gap:6px}
-@media(max-width:800px){.preferences{grid-template-columns:148px minmax(0,1fr)}.pref-body{width:calc(100% - 32px);margin-top:28px}}
-@media(max-width:520px){.preferences{grid-template-columns:48px minmax(0,1fr)}.pref-nav{padding:8px 4px}.pref-nav button{padding:8px 9px}.pref-nav span{display:none}.pref-body{width:calc(100% - 20px)}.option{grid-template-columns:46px minmax(0,1fr) 16px;gap:8px}.image-actions{flex-wrap:wrap;justify-content:flex-end}}
-@media(prefers-reduced-motion:reduce){.pref-nav button,.option,.file-button,.secondary{transition:none}}
-
-.preferences{--settings-ink:var(--ink,#eff0f2);--settings-muted:var(--quiet,#aaafb6);--settings-surface:var(--canvas,#17191b);--settings-side:#1c1e21;--settings-divider:#303236;--settings-hover:#232528;--settings-selected:#303338;--settings-focus:var(--accent,#a9c9de);grid-template-columns:162px minmax(0,1fr)}
-.pref-nav{padding:18px 9px;border-right:0}
-.pref-nav button{border-radius:8px}
-.pref-body{width:min(calc(100% - 58px),560px);margin-top:35px}
-.pref-body header{margin-bottom:21px}
-h1{font-size:28px;letter-spacing:-.03em}
-.pref-group{border-top:0}
-.option{padding:8px 7px}
-.sample{border-radius:7px}
-.setting-line{padding-left:7px;padding-right:7px}
-.setting-line select,.setting-line input:not([type=file]),.file-button,.secondary{border-radius:7px}
-.profile-card{border-radius:10px}
-@media(max-width:800px){.preferences{grid-template-columns:134px minmax(0,1fr)}.pref-body{width:calc(100% - 30px);margin-top:26px}}
-@media(max-width:520px){.preferences{grid-template-columns:48px minmax(0,1fr)}.pref-body{width:calc(100% - 20px)}}
-
-/* Retain native select semantics and theme the picker on supporting WebViews. */
-.preferences .setting-line select{cursor:pointer;min-width:90px}
-.preferences .setting-line select:focus:not(:focus-visible){outline:none}
-.preferences .setting-line select:focus-visible{outline:1px solid #bfc1c4;outline-offset:2px}
-@supports (appearance:base-select){
- .setting-line select,.setting-line select::picker(select){appearance:base-select}
- .setting-line select{display:inline-flex;align-items:center;justify-content:space-between;gap:10px;padding:0 9px;border-color:#414448}
- .setting-line select:open{border-color:#73777d}
- .setting-line select::picker-icon{color:#b5b7bb;font-size:11px}
- .setting-line select::picker(select){margin-top:4px;min-width:anchor-size(width);padding:4px;background:#242629;border:1px solid #484b50;border-radius:8px;color:#eff0f2;font-size:12px}
- .setting-line select option{display:flex;align-items:center;gap:8px;min-height:28px;border-radius:5px;padding:4px 7px;white-space:nowrap}
- .setting-line select option:hover,.setting-line select option:focus{background:#393c40}
- .setting-line select option:checked{background:#303236}
- .setting-line select option::checkmark{order:1;margin-left:auto;color:#d1d3d5;font-size:11px}
+.preferences {
+  --settings-ink:#f0f1f3;
+  --settings-muted:#aeb3ba;
+  --settings-side:#202226;
+  --settings-divider:#2e3238;
+  --settings-hover:#393d43;
+  --settings-selected:#30343b;
+  --settings-focus:#c7c8c7;
+  display:grid;
+  grid-template-columns:146px minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr);
+  height:100%;
+  padding:7px;
+  gap:6px;
+  background:var(--settings-side);
+  color:var(--settings-ink);
+  color-scheme:dark;
 }
-.preferences .setting-line select:focus,
-.preferences .setting-line select:focus-visible,
-.preferences .file-button:focus-within{outline:none;background:#383b3f}
-.preferences .file-button input:focus-visible{outline:none}
-@supports (appearance:base-select){
- .preferences .setting-line select:open{border-color:#414448}
- .preferences .setting-line select option:focus,
- .preferences .setting-line select option:focus-visible{outline:none;background:#414449}
+.pref-nav {
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-height:0;
+  overflow:auto;
+  padding:8px 4px;
 }
-/* Match browser chrome while retaining the existing settings layout. */
-.preferences{--settings-side:var(--panel,#222427);--settings-divider:#303236;--settings-hover:var(--hover,#292c30);--settings-selected:var(--raised,#34373b)}
-.pref-nav button{border-radius:6px;padding-inline:10px;gap:8px}
-.pref-nav button svg{width:15px;height:15px}
-.pref-group{border-bottom:0}
-.setting-line select,.setting-line input:not([type=file]),.file-button,.secondary{border-radius:6px;border-color:transparent}
-.sample{border-radius:5px}
-.option[aria-pressed=true] .option-text strong{color:var(--settings-ink)}
-.preferences .setting-line select:focus-visible,.preferences .file-button:has(input:focus-visible){outline:1px solid var(--settings-focus);outline-offset:1px}
-@media(max-width:520px){.pref-nav{padding-inline:4px}.pref-nav button{padding-inline:9px}}
-
+.pref-nav-title {padding:0 8px 7px;font-size:14px;font-weight:650}
+.pref-nav button {
+  display:flex;
+  align-items:center;
+  gap:9px;
+  min-height:30px;
+  padding:0 9px;
+  text-align:left;
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:var(--settings-muted);
+}
+.pref-nav button:hover,.pref-close:hover {background:var(--settings-hover);color:var(--settings-ink)}
+.pref-nav button.selected {background:var(--settings-selected);color:var(--settings-ink);font-weight:600}
+.pref-nav button.selected svg {color:var(--settings-focus)}
+.pref-nav svg,.pref-close svg,.choice-mark svg {
+  width:16px;
+  height:16px;
+  flex:none;
+  fill:none;
+  stroke:currentColor;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+  stroke-width:1.7;
+}
+.pref-body {
+  min-width:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+  scrollbar-gutter:stable;
+  padding:0 18px 16px 22px;
+  border-radius:9px;
+  background:#141619;
+}
+.pref-header {position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 0 6px;background:#141619}
+h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif;letter-spacing:-.025em}
+.pref-close {
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:29px;
+  height:29px;
+  padding:0;
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:var(--settings-muted);
+}
+h2 {margin:14px 0 6px;color:#c5c9cf;font-size:12px;font-weight:600}
+.background-options {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.option {
+  position:relative;
+  display:grid;
+  align-content:start;
+  gap:5px;
+  min-width:0;
+  padding:6px;
+  border:0;
+  border-radius:8px;
+  background:#202328;
+  text-align:left;
+  color:inherit;
+}
+.option:hover {background:#2b2e34}
+.option[aria-pressed=true] {background:#353638}
+.option-text {display:grid;gap:2px;padding:0 2px}
+.option-text strong {font-size:12px;font-weight:600}
+.option-text>span,.setting-line small {color:var(--settings-muted);font-size:11.5px;line-height:1.35}
+.sample {display:block;height:43px;border-radius:4px;overflow:hidden;background:#323840}
+.sample.wallpaper {background:#22353f url('./courtyard.png') center/cover}
+.sample.plain {background:#121417}
+.sample img,.banner img,.avatar img {width:100%;height:100%;object-fit:cover;display:block}
+.choice-mark {
+  position:absolute;
+  top:10px;
+  right:10px;
+  display:none;
+  place-items:center;
+  width:18px;
+  height:18px;
+  border-radius:50%;
+  background:var(--settings-focus);
+  color:#141619;
+}
+.option[aria-pressed=true] .choice-mark {display:grid}
+.choice-mark svg {width:13px;height:13px;stroke-width:2}
+.pref-group {border-top:1px solid var(--settings-divider)}
+.setting-line {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  min-height:39px;
+  padding:5px 0;
+}
+.setting-line+.setting-line {border-top:1px solid var(--settings-divider)}
+.setting-line small {display:block;margin-top:3px}
+.setting-line input:not([type=file]),.file-button,.secondary {
+  min-height:28px;
+  background:var(--settings-selected);
+  color:var(--settings-ink);
+  border:0;
+  border-radius:6px;
+  padding:0 9px;
+  font:inherit;
+  font-size:12px;
+}
+.setting-line input:not([type=file]) {max-width:55%}
+.file-button,.secondary {position:relative;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap}
+.file-button:hover,.secondary:hover {background:var(--settings-hover)}
+.background-options+.file-button {margin-top:8px}
+.wallpaper-blur {margin-top:4px}
+.file-button input {position:absolute;opacity:0;inset:0;width:100%;cursor:pointer}
+/* A filled focus state stays distinct from the selected state. */
+.preferences :is(button,input):focus-visible,.file-button:has(input:focus-visible) {
+  outline:none;
+  box-shadow:none;
+  background:var(--settings-focus);
+  color:#141619;
+}
+.pref-nav button:focus-visible svg {color:inherit}
+.file-button input:focus-visible {outline:none}
+.segments {
+  display:flex;
+  flex-wrap:wrap;
+  gap:2px;
+  max-width:100%;
+  padding:2px;
+  border-radius:7px;
+  background:#202328;
+}
+.segments button {
+  min-height:24px;
+  padding:2px 8px;
+  border:0;
+  border-radius:5px;
+  background:transparent;
+  color:var(--settings-muted);
+  font-size:12px;
+}
+.segments button:hover {background:var(--settings-hover);color:var(--settings-ink)}
+.segments button[aria-pressed=true]:not(:focus-visible) {background:#414244;color:var(--settings-ink);font-weight:600}
+.search-setting {flex-wrap:wrap}
+.profile-card {background:#202328;border-radius:8px;overflow:hidden;margin-bottom:12px}
+.banner {height:74px;background:#2b2f35}
+.profile-id {display:flex;align-items:center;gap:9px;padding:0 12px 10px;margin-top:-16px}
+.profile-id strong {margin-top:16px;font-weight:600;overflow-wrap:anywhere}
+.avatar {
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:42px;
+  height:42px;
+  flex:none;
+  background:#343941;
+  border-radius:50%;
+  overflow:hidden;
+  font-size:16px;
+}
+.image-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+.history-toolbar,.history-actions,.history-clear {display:flex;align-items:center;gap:8px}
+.history-toolbar {justify-content:space-between;padding:6px 0 8px;color:var(--settings-muted)}
+.history-clear {flex-wrap:wrap;justify-content:space-between;padding:12px;margin:8px 0;background:#2c2525;border-radius:7px}
+.history-clear p {margin:4px 0 0;color:var(--settings-muted);font-size:12px}
+.clear-confirm {background:#724340}
+.clear-confirm:hover {background:#88534e}
+.history-list {list-style:none;margin:0;padding:0}
+.history-list li+li {border-top:1px solid var(--settings-divider)}
+.history-entry {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  width:100%;min-height:45px;padding:5px 9px;border:0;border-radius:6px;
+  background:transparent;text-align:left;
+}
+.history-entry:hover:not(:focus-visible) {background:var(--settings-selected)}
+.history-detail {display:grid;min-width:0;gap:2px}
+.history-detail strong,.history-detail small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.history-detail small,.history-date,.history-empty span {color:var(--settings-muted);font-size:12px}
+.history-entry:focus-visible :is(small,.history-date) {color:inherit}
+.history-date {text-align:right;flex:none}
+.history-date small {display:block;font-size:11px}
+.history-empty {display:grid;gap:4px;border-radius:8px;background:#242527;padding:14px;margin:6px 0;outline:none}
+.history-empty:focus-visible {background:#414244}
+@container (max-width:460px) {
+  .preferences {grid-template-columns:38px minmax(0,1fr)}
+  .pref-body {padding-inline:12px}
+  .pref-nav-title,.pref-nav button span {display:none}
+  .pref-nav button {justify-content:center;padding:0}
+}
+@media (forced-colors:active) {
+  .preferences :is(button,input):focus-visible,.file-button:has(input:focus-visible),.segments button[aria-pressed=true] {
+    forced-color-adjust:none;background:Highlight;color:HighlightText;
+  }
+}
+@container (max-width:320px) {
+  .setting-line {flex-wrap:wrap}
+  .background-options {grid-template-columns:1fr}
+  .option {grid-template-columns:44px minmax(0,1fr);align-items:center;padding-right:28px}
+  .sample {height:34px}
+}
 </style>

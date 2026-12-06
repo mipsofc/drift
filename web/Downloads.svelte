@@ -66,7 +66,7 @@
   h2 { margin: 0; font-size: 14px; line-height: 1.3; font-weight: 650; letter-spacing: -.015em; }
   .close { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted, #aab0b6); cursor: pointer; }
   .close:hover, .close:focus-visible { background: var(--raised, #303338); color: var(--ink, #eff0f2); }
-  .close:focus-visible { outline: 1px solid var(--muted, #aab0b6); outline-offset: -2px; }
+  .close:focus-visible { outline:none;background:#454e59;color:#fff; }
   ul { list-style: none; margin: 0; padding: 3px 0 6px; border-top: 1px solid var(--line, #373a3f); max-block-size: min(350px, 55dvh); overflow-y: auto; overscroll-behavior: contain; scrollbar-color: #53585f transparent; scrollbar-width: thin; }
   li { padding: 10px 0; margin: 0 16px; }
   li + li { border-top: 1px solid var(--line-soft, #35383d); }

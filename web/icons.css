@@ -1,0 +1,33 @@
+/* Shared treatment for Drift's UI glyphs. Brand art and site icons are images. */
+.browser svg[aria-hidden="true"] {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.browser svg [data-icon-fill] {
+  fill: currentColor;
+  fill-opacity: 0;
+  transition: fill-opacity 140ms ease-out;
+}
+.browser svg :is([data-icon-outline-only], [data-icon-filled-only]) {
+  transition: opacity 140ms ease-out;
+}
+.browser svg [data-icon-filled-only] {
+  opacity: 0;
+  fill: currentColor;
+  stroke: none;
+}
+.browser[data-icon-style="filled"] svg:is([aria-hidden="true"], .icon) {
+  stroke-width: 2.1;
+}
+.browser[data-icon-style="filled"] svg:is([aria-hidden="true"], .icon):not(:has([data-icon-fill], [data-icon-filled-only])) {
+  stroke-width: 2.9;
+}
+.browser[data-icon-style="filled"] svg [data-icon-fill] {
+  fill-opacity: 1;
+}
+.browser[data-icon-style="filled"] svg [data-icon-outline-only] {
+  opacity: 0;
+}
+.browser[data-icon-style="filled"] svg [data-icon-filled-only] {
+  opacity: 1;
+}

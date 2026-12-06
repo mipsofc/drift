@@ -35,3 +35,9 @@ npm.cmd run tauri -- build --bundles nsis --target x86_64-pc-windows-msvc --conf
 ## License
 
 Drift's source code is MIT-licensed. The bundled courtyard wallpaper and app icon are not covered by the MIT license; this repository does not grant separate rights to reuse that artwork.
+
+## Release workflow
+
+The Windows build workflow runs the frontend and Rust checks. To publish from GitHub Actions, keep the app version and the first heading of RELEASE_NOTES.md in sync, configure the existing updater signing key and password as the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD Actions secrets, then run **Windows release** from the main branch with that version. It uploads the signed installer, manifest, and notices to a draft before publishing.
+
+To stage a signed Windows release locally, run ./release-windows.ps1. It accepts the same signing environment variables or the local DriftSigning key files.

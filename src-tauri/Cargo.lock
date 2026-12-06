@@ -703,8 +703,11 @@ dependencies = [
 
 [[package]]
 name = "drift-browser"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
+ "base64 0.23.1",
+ "reqwest",
+ "rustls",
  "scraper",
  "serde",
  "serde_json",

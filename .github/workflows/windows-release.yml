@@ -1,0 +1,62 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_version:
+        description: "Version in tauri.conf.json, without the v prefix"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drift-windows-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check version and release notes
+        env:
+          CONFIRM_VERSION: ${{ inputs.confirm_version }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $version -cne $env:CONFIRM_VERSION) {
+            throw 'Version does not match the checked-out app.'
+          }
+          $notes = Get-Content RELEASE_NOTES.md -TotalCount 1
+          if ($notes.Trim() -cne "# Drift $version") { throw 'Write release notes for this version first.' }
+          "DRIFT_RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - run: npm ci
+      - run: node --test web/page-tools.test.mjs web/session.test.mjs
+      - name: Package and sign the installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Configure the existing Drift updater signing key before running this workflow.' }
+          ./release-windows.ps1
+      - name: Stage assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:DRIFT_RELEASE_VERSION
+          $tag = "v$version"
+          $folder = "releases/$tag"
+          gh release create $tag "$folder/Drift_${version}_x64-setup.exe" "$folder/Drift_${version}_x64-setup.exe.sig" "$folder/latest.json" "THIRD-PARTY-NOTICES.txt" --target $env:GITHUB_SHA --title "Drift $version" --notes-file RELEASE_NOTES.md --draft
+          if ($LASTEXITCODE) { throw 'Could not create and upload the draft release.' }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE) { throw 'Assets are staged, but the release is still a draft.' }

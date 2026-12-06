@@ -5,29 +5,42 @@ use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use url::Url;
 mod bookmarks;
 mod downloads;
+mod shortcut_metadata;
 #[cfg(windows)]
 mod page_tools;
+#[cfg(windows)]
+mod favicons;
 
 
 #[derive(Default)]
-struct PageTitle(Mutex<HashMap<String,String>>);
+struct PageTitle(Mutex<HashMap<String,(Url,String)>>);
 
 #[derive(Default)]
 struct ActivePage(Mutex<Option<String>>);
 
 #[derive(Default)]
-struct PageGeometry(Mutex<(Option<Rect>, bool)>);
+struct PageGeometry(Mutex<ViewportState>);
+
+#[derive(Default)]
+struct ViewportState {
+    normal: Option<(Rect, f64, Option<PanelClip>)>,
+    fullscreen: bool,
+}
 
 fn restore_page(page: &Webview) {
     let geometry = page.state::<PageGeometry>();
     let Ok(mut geometry) = geometry.0.lock() else { return; };
-    if !geometry.1 { return; }
-    geometry.1 = false;
-    let bounds = geometry.0;
+    if !geometry.fullscreen { return; }
+    geometry.fullscreen = false;
+    let normal = geometry.normal;
     drop(geometry);
     let _ = page.window().set_fullscreen(false);
     if let Some(mate)=companion_page(page.app_handle()){let _=mate.show();}
-    if let Some(bounds) = bounds { let _ = page.set_bounds(bounds); }
+    if let Some((bounds, radius, clip)) = normal {
+        let _ = page.set_bounds(bounds);
+        #[cfg(windows)]
+        let _ = page_clip(page, radius, clip);
+    }
 }
 
 #[cfg(windows)]
@@ -51,10 +64,10 @@ fn watch_fullscreen(page: &Webview) -> tauri::Result<()> {
             let geometry = view.state::<PageGeometry>();
             {
                 let Ok(mut geometry) = geometry.0.lock() else { return Ok(()); };
-                if geometry.1 { return Ok(()); }
-                geometry.1 = true;
+                if geometry.fullscreen { return Ok(()); }
+                geometry.fullscreen = true;
             }
-            let _ = page_clip(&view,None);
+            let _ = page_clip(&view,0.0,None);
             if let Some(mate)=companion_page(view.app_handle()){let _=mate.hide();}
             let size = *monitor.size();
             if window.set_fullscreen(true).is_err() || view.set_bounds(Rect {
@@ -176,7 +189,7 @@ fn err(e:tauri::Error)->String {e.to_string()}
 struct PanelClip { x: f64, y: f64, width: f64, height: f64, radius: Option<f64> }
 
 #[cfg(windows)]
-fn page_clip(page:&Webview, clip:Option<PanelClip>) -> tauri::Result<()> {
+fn page_clip(page:&Webview, radius:f64, clip:Option<PanelClip>) -> tauri::Result<()> {
     use std::ffi::c_void;
     type Handle=*mut c_void;
     #[repr(C)]
@@ -199,23 +212,41 @@ fn page_clip(page:&Webview, clip:Option<PanelClip>) -> tauri::Result<()> {
         if platform.controller().ParentWindow(&mut parent).is_err(){return;}
         let hwnd=parent.0 as Handle;
         if hwnd.is_null(){return;}
-        let Some(clip)=clip else { SetWindowRgn(hwnd,std::ptr::null_mut(),1); return; };
+        let radius = if radius.is_finite() { radius.clamp(0.0, 24.0) } else { 0.0 };
+        if radius == 0.0 && clip.is_none() {
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            return;
+        }
         let mut client=WinRect{left:0,top:0,right:0,bottom:0};
         if GetClientRect(hwnd,&mut client)==0{return;}
         let px=|v:f64|(v*scale).round() as i32;
-        let (l,t,r,b)=(px(clip.x),px(clip.y),px(clip.x+clip.width),px(clip.y+clip.height));
-        let region=CreateRectRgn(0,0,client.right,client.bottom);
-        let diameter=px(2.0*clip.radius.filter(|r|r.is_finite()).unwrap_or(13.5).clamp(0.0,24.0));
-        let hole=CreateRoundRectRgn(l,t,r,b,diameter,diameter);
-        if region.is_null() || hole.is_null(){
-            if !region.is_null(){DeleteObject(region);}
-            if !hole.is_null(){DeleteObject(hole);}
-            return;
+        let diameter = px(2.0 * radius);
+        let region = if diameter > 0 {
+            CreateRoundRectRgn(0, 0, client.right, client.bottom, diameter, diameter)
+        } else {
+            CreateRectRgn(0, 0, client.right, client.bottom)
+        };
+        if region.is_null() { return; }
+        if let Some(clip) = clip {
+            let (left, top, right, bottom) = (
+                px(clip.x), px(clip.y), px(clip.x + clip.width), px(clip.y + clip.height),
+            );
+            let diameter = px(2.0 * clip.radius.filter(|r| r.is_finite()).unwrap_or(13.5).clamp(0.0, 24.0));
+            let hole = CreateRoundRectRgn(left, top, right, bottom, diameter, diameter);
+            if hole.is_null() {
+                DeleteObject(region);
+                return;
+            }
+            // Subtract the browser overlay from the rounded viewport.
+            let result = CombineRgn(region, region, hole, 4);
+            DeleteObject(hole);
+            if result == 0 {
+                DeleteObject(region);
+                return;
+            }
         }
-        // RGN_DIFF; ownership of region passes to Windows only on success.
-        let result=CombineRgn(region,region,hole,4);
-        DeleteObject(hole);
-        if result==0 || SetWindowRgn(hwnd,region,1)==0{DeleteObject(region);}
+        // Windows owns the region only when SetWindowRgn succeeds.
+        if SetWindowRgn(hwnd, region, 1) == 0 { DeleteObject(region); }
     })
 }
 
@@ -225,12 +256,12 @@ fn active_page(app: &AppHandle) -> Option<Webview> {
 }
 fn tab_label(id:u32)->String{format!("untrusted-page-{id}")}
 fn conceal(page:&Webview)->Result<(),String>{
-    let fullscreen=page.state::<PageGeometry>().0.lock().ok().map(|s|s.1).unwrap_or(false);
+    let fullscreen=page.state::<PageGeometry>().0.lock().ok().map(|s|s.fullscreen).unwrap_or(false);
     if fullscreen{
         let _=page.eval("if(document.fullscreenElement) document.exitFullscreen().catch(()=>{})");
         restore_page(page);
     }
-    #[cfg(windows)] let _=page_clip(page,None);
+    #[cfg(windows)] let _=page_clip(page,0.0,None);
     page.hide().map_err(err)
 }
 #[derive(Default)]
@@ -238,14 +269,14 @@ struct CompanionPage(Mutex<Option<String>>);
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all="camelCase")]
-struct SplitPage {tab_id:u32,address:String,navigate:bool,x:f64,y:f64,width:f64,height:f64,clip:Option<PanelClip>}
+struct SplitPage {tab_id:u32,address:String,navigate:bool,x:f64,y:f64,width:f64,height:f64,#[serde(default)] viewport_radius:f64,clip:Option<PanelClip>}
 
 fn companion_page(app:&AppHandle)->Option<Webview>{
     let label=app.state::<CompanionPage>().0.lock().ok()?.clone()?;
     app.get_webview(&label)
 }
 
-fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,clip:Option<PanelClip>)->Result<(),String>{
+fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,viewport_radius:f64,clip:Option<PanelClip>)->Result<(),String>{
     let url=destination(addr)?;
     let label=tab_label(id);
     if let Some(page)=app.get_webview(&label){
@@ -254,9 +285,9 @@ fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,clip:Opti
             if let Ok(mut titles)=app.state::<PageTitle>().0.lock(){titles.remove(&label);}
             page.navigate(url).map_err(err)?;
         }
-        let full=app.state::<PageGeometry>().0.lock().ok().is_some_and(|s|s.1);
+        let full=app.state::<PageGeometry>().0.lock().ok().is_some_and(|s|s.fullscreen);
         if full && !active_page(app).as_ref().is_some_and(|a|a.label()==page.label()){return page.hide().map_err(err);}
-        if !full {page.set_bounds(b).map_err(err)?;#[cfg(windows)] page_clip(&page,clip).map_err(err)?;}
+        if !full {page.set_bounds(b).map_err(err)?;#[cfg(windows)] page_clip(&page,viewport_radius,clip).map_err(err)?;}
         return page.show().map_err(err);
     }
     let data=app.path().app_local_data_dir().map_err(err)?.join("browsing-profile");
@@ -267,21 +298,22 @@ fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,clip:Opti
         .on_navigation(web_url)
         .on_new_window(|_,_| NewWindowResponse::Deny)
         .on_document_title_changed(|page,title| {
-            if let Ok(mut titles)=page.state::<PageTitle>().0.lock(){
-                titles.insert(page.label().to_owned(),title.chars().take(256).collect());
+            if let (Ok(url), Ok(mut titles))=(page.url(),page.state::<PageTitle>().0.lock()){
+                titles.insert(page.label().to_owned(),(url,title.chars().take(256).collect()));
             }
         });
     let page=chrome.add_child(settings,b.position,b.size).map_err(err)?;
     #[cfg(windows)]
-    { watch_fullscreen(&page).map_err(err)?; watch_shortcuts(&page,id).map_err(err)?; downloads::watch_downloads(&page).map_err(err)?; page_clip(&page,clip).map_err(err)?; }
+    { favicons::watch(&page); watch_fullscreen(&page).map_err(err)?; watch_shortcuts(&page,id).map_err(err)?; downloads::watch_downloads(&page).map_err(err)?; page_clip(&page,viewport_radius,clip).map_err(err)?; }
     Ok(())
 }
 
 #[tauri::command]
-async fn page_show(caller:Webview,app:AppHandle,tab_id:u32,address:String,navigate:bool,x:f64,y:f64,width:f64,height:f64,clip:Option<PanelClip>,companion:Option<SplitPage>)->Result<(),String>{
+async fn page_show(caller:Webview,app:AppHandle,tab_id:u32,address:String,navigate:bool,x:f64,y:f64,width:f64,height:f64,viewport_radius:Option<f64>,clip:Option<PanelClip>,companion:Option<SplitPage>)->Result<(),String>{
     caller_ok(&caller)?;
     destination(&address)?;
     let b=bounds(x,y,width,height)?;
+    let viewport_radius=viewport_radius.unwrap_or_default();
     let label=tab_label(tab_id);
     let mate=companion.as_ref().filter(|p|p.tab_id!=tab_id);
     let mate_bounds=match mate{
@@ -297,11 +329,11 @@ async fn page_show(caller:Webview,app:AppHandle,tab_id:u32,address:String,naviga
     for page in [old_active,old_mate].into_iter().flatten(){
         if page.label()!=label && mate_label.as_deref()!=Some(page.label()){conceal(&page)?;}
     }
-    if let Ok(mut geometry)=app.state::<PageGeometry>().0.lock(){geometry.0=Some(b);}
+    if let Ok(mut geometry)=app.state::<PageGeometry>().0.lock(){geometry.normal=Some((b,viewport_radius,clip));}
     *app.state::<ActivePage>().0.lock().map_err(|_|"Could not activate the page")?=Some(label);
     *app.state::<CompanionPage>().0.lock().map_err(|_|"Could not set the second page")?=mate_label;
-    create_or_show(&app,tab_id,&address,navigate,b,clip)?;
-    if let (Some(p),Some(b))=(mate,mate_bounds){create_or_show(&app,p.tab_id,&p.address,p.navigate,b,p.clip)?;}
+    create_or_show(&app,tab_id,&address,navigate,b,viewport_radius,clip)?;
+    if let (Some(p),Some(b))=(mate,mate_bounds){create_or_show(&app,p.tab_id,&p.address,p.navigate,b,p.viewport_radius,p.clip)?;}
     Ok(())
 }
 
@@ -327,26 +359,29 @@ async fn page_drop(caller:Webview,app:AppHandle,tab_id:u32)->Result<(),String>{
         page.close().map_err(err)?;
     }
     if let Ok(mut titles)=app.state::<PageTitle>().0.lock(){titles.remove(&label);}
+    #[cfg(windows)]
+    app.state::<favicons::PageIcons>().remove(&label);
     Ok(())
 }
 
 #[tauri::command]
-fn page_rect(caller:Webview,app:AppHandle,x:f64,y:f64,width:f64,height:f64,clip:Option<PanelClip>,companion:Option<SplitPage>)->Result<(),String>{
+fn page_rect(caller:Webview,app:AppHandle,x:f64,y:f64,width:f64,height:f64,viewport_radius:Option<f64>,clip:Option<PanelClip>,companion:Option<SplitPage>)->Result<(),String>{
     caller_ok(&caller)?;
     let rect=bounds(x,y,width,height)?;
+    let viewport_radius=viewport_radius.unwrap_or_default();
     let geometry=app.state::<PageGeometry>();
     let mut geometry=geometry.0.lock().map_err(|_|"Could not update page geometry")?;
-    geometry.0=Some(rect);
-    let fullscreen=geometry.1;
+    geometry.normal=Some((rect,viewport_radius,clip));
+    let fullscreen=geometry.fullscreen;
     drop(geometry);
     if !fullscreen {
         if let Some(page)=active_page(&app){page.set_bounds(rect).map_err(err)?;
-            #[cfg(windows)] page_clip(&page,clip).map_err(err)?;
+            #[cfg(windows)] page_clip(&page,viewport_radius,clip).map_err(err)?;
         }
         if let (Some(spec),Some(page))=(companion,companion_page(&app)){
             if page.label()==tab_label(spec.tab_id) {
                 page.set_bounds(bounds(spec.x,spec.y,spec.width,spec.height)?).map_err(err)?;
-                #[cfg(windows)] page_clip(&page,spec.clip).map_err(err)?;
+                #[cfg(windows)] page_clip(&page,spec.viewport_radius,spec.clip).map_err(err)?;
             }
         }
     }
@@ -371,18 +406,37 @@ fn page_reload(caller:Webview,app:AppHandle)->Result<(),String>{
     Ok(())
 }
 #[derive(serde::Serialize)]
-struct PageInfo {url:String,title:String}
+struct PageInfo {
+    url:String,
+    title:String,
+    #[cfg(windows)]
+    favicon:Option<favicons::Favicon>,
+}
 #[tauri::command]
-fn page_state(caller:Webview,app:AppHandle,title:State<'_,PageTitle>,tab_id:Option<u32>)->Result<PageInfo,String>{
+fn page_state(caller:Webview,app:AppHandle,title:State<'_,PageTitle>,tab_id:Option<u32>,known_favicon:Option<u32>)->Result<PageInfo,String>{
     caller_ok(&caller)?;
     if std::env::var_os("DRIFT_TEST_IPC").is_some() && active_page(&app).is_none(){
         let _=caller.window().set_title("Drift - IPC ready");
     }
     let page=match tab_id {Some(id)=>app.get_webview(&tab_label(id)),None=>active_page(&app)};
     let url=page.as_ref().and_then(|p|p.url().ok()).filter(web_url).map(|u|u.to_string()).unwrap_or_default();
-    let title=page.and_then(|p|title.0.lock().ok()?.get(p.label()).cloned()).unwrap_or_default();
-    Ok(PageInfo{url,title})
+    #[cfg(windows)]
+    let favicon = page.as_ref().and_then(|page| app.state::<favicons::PageIcons>().get(page.label(), &url, known_favicon));
+    let title=page.and_then(|p| {
+        let titles=title.0.lock().ok()?;
+        let (source,title)=titles.get(p.label())?;
+        (source.as_str()==url).then(|| title.clone())
+    }).unwrap_or_default();
+    Ok(PageInfo{url,title,#[cfg(windows)] favicon})
 }
+#[tauri::command]
+async fn shortcut_metadata(caller: Webview, address: String) -> Result<shortcut_metadata::Metadata, String> {
+    caller_ok(&caller)?;
+    if address.len() > 8192 { return Err("Enter a valid website address.".into()); }
+    let url = Url::parse(&address).ok().filter(web_url).ok_or("Enter a valid website address.")?;
+    Ok(shortcut_metadata::fetch(url).await)
+}
+
 #[tauri::command]
 async fn import_bookmarks(caller:Webview,app:AppHandle)->Result<Vec<bookmarks::Bookmark>,String>{
     caller_ok(&caller)?;
@@ -426,8 +480,11 @@ async fn page_zoom(caller:Webview,app:AppHandle,change:i8)->Result<u32,String>{
 
 
 fn main(){
-    tauri::Builder::default().manage(PageTitle::default()).manage(PageGeometry::default()).manage(ActivePage::default()).manage(CompanionPage::default()).manage(downloads::Downloads::default()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,page_capture,page_zoom,import_bookmarks,drift_update_info,downloads::downloads_list])
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.manage(favicons::PageIcons::default());
+    builder.manage(PageTitle::default()).manage(PageGeometry::default()).manage(ActivePage::default()).manage(CompanionPage::default()).manage(downloads::Downloads::default()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,import_bookmarks,drift_update_info,downloads::downloads_list])
         .run(tauri::generate_context!()).expect("Drift could not start");
 }
 #[cfg(test)]

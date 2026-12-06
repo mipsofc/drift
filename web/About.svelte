@@ -49,23 +49,23 @@
 </div>
 </div>
 <style>
- .about-panel{background:#202123;border-radius:11px;margin:7px 0 12px;padding-bottom:23px}
- .about-info{display:flex;flex-direction:column;align-items:center;padding:29px 8px 17px;gap:22px}
+ .about-panel{background:#202123;border-radius:11px;margin:6px 0 10px;padding-bottom:17px}
+ .about-info{display:flex;flex-direction:column;align-items:center;padding:20px 8px 12px;gap:12px}
  .drift-mark{width:76px;height:76px;object-fit:contain;display:block}
  .identity{display:flex;gap:9px;align-items:center;justify-content:center}
  h1{margin:0;color:var(--settings-ink);font-size:23px;font-weight:650;letter-spacing:-.035em}
  .version{color:var(--settings-muted);font:11px/1.3 ui-monospace,monospace;padding:3px 6px;border-radius:5px;background:var(--settings-selected)}
- .about-updates{display:flex;align-items:center;flex-direction:column;gap:10px;padding:0 8px;text-align:center}
+ .about-updates{display:flex;align-items:center;flex-direction:column;gap:8px;padding:0 8px;text-align:center}
  small{font-size:12px;color:var(--settings-muted);line-height:1.4}
- button{display:inline-flex;align-items:center;gap:7px;min-height:33px;padding:0 12px;border:0;border-radius:8px;background:var(--settings-selected);color:var(--settings-ink);white-space:nowrap;font-size:12px;cursor:pointer}
+ button{display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:0 10px;border:0;border-radius:8px;background:var(--settings-selected);color:var(--settings-ink);white-space:nowrap;font-size:12px;cursor:pointer}
  button svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
  button:hover:not(:disabled){background:var(--settings-hover)}
- button:focus-visible{outline:1px solid var(--settings-focus);outline-offset:2px}
+ button:focus-visible{outline:none;box-shadow:none;background:var(--settings-focus);color:#141619}
+ @media(forced-colors:active){button:focus-visible{forced-color-adjust:none;background:Highlight;color:HighlightText}}
  button:disabled{opacity:.6;cursor:default}
  .about-panel{background:var(--settings-side);border-radius:9px}
- .about-info{gap:16px}
  h1{font-size:21px;letter-spacing:-.025em}
  button{border-radius:6px;transition:background-color var(--ui-motion,130ms ease-out)}
- button:hover:not(:disabled){background:#42454a}
+ button:hover:not(:disabled):not(:focus-visible){background:#42454a}
 
 </style>
