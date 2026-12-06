@@ -29,7 +29,7 @@ async function captionAction(action:'minimize'|'maximize'|'close'){
 }
 let tabs:Tab[]=[{id:1,url:'',title:'New tab'}], current=1, next=2; let closed:ClosedTab[]=[];
 let layout:Layout='side', pins:Pin[]=[], address='', query='', panel='welcome', ready=false;
-let settingsSection='Appearance', background='wallpaper', blurBackground=false, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', addressOpen=false, hydrated=false;
+let settingsSection='Appearance', background='wallpaper', blurBackground=false, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, addressOpen=false, hydrated=false;
 let message='', busy=false, surface:HTMLElement, settingsSheet:HTMLElement, field:HTMLInputElement, pinTitle='',pinUrl='',pinIcon='';
 let pinLookupTimer:ReturnType<typeof setTimeout>;
 let pinLookup: {url:string; task:Promise<PinMetadata>}|undefined;
@@ -56,7 +56,7 @@ $: schedulePinLookup(panel,pinAddress);
 $: inlineAddressMode=toolbar==='minimal'&&density==='compact';
 $: inlineAddress=inlineAddressMode&&addressOpen;
 $: floatingAddress=toolbar==='minimal'&&addressOpen&&!inlineAddressMode;
-$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle});
+$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory});
 $: if(hydrated) saveSession(tabs,current,closed);
 function saveSession(snapshot:Tab[],selected:number,recent:ClosedTab[]){try{writeSession(localStorage,snapshot,selected,recent);}catch{}}
 function flushSession(){if(hydrated)saveSession(tabs,current,closed);}
@@ -76,6 +76,11 @@ onMount(()=>{
    density=s.density==='compact'?'compact':'comfortable';
    toolbar=s.toolbar==='minimal'?'minimal':'standard';
    iconStyle=s.iconStyle==='filled'?'filled':'outline';
+   showHome=s.showHome!==false;
+   closeButtons=s.closeButtons==='always'?'always':'hover';
+   reduceMotion=s.reduceMotion===true;
+   linkTarget=s.linkTarget==='same'?'same':'tab';
+   rememberHistory=s.rememberHistory!==false;
  }}catch{}
  try{
    const restored=readSession(localStorage);
@@ -105,10 +110,11 @@ onMount(()=>{
  },900);
  window.addEventListener('drift-shortcut',nativeShortcut);
  window.addEventListener('drift-page-focus',focusPage);
- if(native)downloadTimer=setInterval(loadDownloads,550);
+ window.addEventListener('drift-open-url',openRequestedUrl);
+  if(native)downloadTimer=setInterval(loadDownloads,550);
  window.addEventListener('pagehide',flushSession);
  if(ready&&address)sync(address,current);
- return()=>{window.removeEventListener('drift-shortcut',nativeShortcut);window.removeEventListener('pagehide',flushSession);window.removeEventListener('drift-page-focus',focusPage);observer.disconnect();cancelAnimationFrame(geometryFrame);clearTimeout(zoomTimer);clearTimeout(pinHoverTimer);clearTimeout(pinLookupTimer);if(timer)clearInterval(timer);if(downloadTimer)clearInterval(downloadTimer);};
+ return()=>{window.removeEventListener('drift-shortcut',nativeShortcut);window.removeEventListener('pagehide',flushSession);window.removeEventListener('drift-page-focus',focusPage);window.removeEventListener('drift-open-url',openRequestedUrl);observer.disconnect();cancelAnimationFrame(geometryFrame);clearTimeout(zoomTimer);clearTimeout(pinHoverTimer);clearTimeout(pinLookupTimer);if(timer)clearInterval(timer);if(downloadTimer)clearInterval(downloadTimer);};
 });
 function valid(url:unknown):url is string{try{if(typeof url!=='string')return false;const u=new URL(url);return /^https?:$/.test(u.protocol)&&!!u.hostname&&!u.username&&!u.password;}catch{return false}}
 function host(url:string){try{return new URL(url).hostname.replace(/^www\./,'');}catch{return url;}}
@@ -227,6 +233,13 @@ function openScannedLink(url:string){
  if(!scanLink(url))return;
  scanSnapshot=null;newTab();go(url);
 }
+function openRequestedUrl(event:Event){
+ const url=(event as CustomEvent<string>).detail;
+ if(!valid(url))return;
+ if(linkTarget==='same'){go(url);return;}
+ newTab();
+ go(url);
+}
 
 function toggleDownloads(){if(!ready)return;if(panel==='downloads'){dismiss();return;}openPanel('downloads');void loadDownloads();}
 
@@ -287,6 +300,7 @@ function saveHistory(entries:HistoryEntry[]){
  catch{message='Drift could not save browsing history.';}
 }
 function recordVisit(url:string,title=''){
+ if(!rememberHistory)return;
  saveHistory(addVisit(historyEntries,{url,title:searchTerm(url)||title,visitedAt:Date.now()}));
 }
 function clearHistory(){
@@ -509,7 +523,7 @@ function keys(e:KeyboardEvent){
 <div class="profile-actions">{@render downloadsButton()}{@render profileButton()}</div>
 {/snippet}
 
-<div class="browser" class:top={layout==='top'} class:compact={density==='compact'} class:minimal={toolbar==='minimal'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} data-icon-style={iconStyle}>
+<div class="browser" class:top={layout==='top'} class:compact={density==='compact'} class:minimal={toolbar==='minimal'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
   {#if toolbar!=='minimal'||floatingAddress}
   <header class="chrome" inert={panel==='unpin'}>
     {#if toolbar!=='minimal'}
@@ -527,15 +541,15 @@ function keys(e:KeyboardEvent){
     <div class="compact-actions" inert={inlineAddress&&layout==='side'}>
       {@render navigation()}
       <button class="compact-address" aria-label="Show address bar" title="Address (Ctrl+L)" on:click={toggleAddress}>{@render searchGlyph()}</button>
-      {#if layout==='side'}{@render homeButton()}{/if}
+      {#if showHome&&layout==='side'}{@render homeButton()}{/if}
     </div>
     {#if inlineAddressMode&&layout==='side'}
       <div class="inline-address-slot" class:shown={inlineAddress} inert={!inlineAddress}>{@render addressField()}</div>
     {/if}
     </div>
     {/if}
-    {#if layout==='side'}<div class="rail-head">{#if toolbar!=='minimal'}{@render homeButton()}{/if}<span>Tabs</span><button aria-label="New tab" title="New tab (Ctrl+T)" on:click={newTab}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>{#if toolbar==='minimal'&&!native&&!addressOpen&&(active.url||panel==='welcome')}{@render profile()}{/if}</div>{/if}
-    {#if layout==='top'}{@render homeButton()}{/if}
+    {#if layout==='side'}<div class="rail-head">{#if showHome&&toolbar!=='minimal'}{@render homeButton()}{/if}<span>Tabs</span><button aria-label="New tab" title="New tab (Ctrl+T)" on:click={newTab}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>{#if toolbar==='minimal'&&!native&&!addressOpen&&(active.url||panel==='welcome')}{@render profile()}{/if}</div>{/if}
+    {#if showHome&&layout==='top'}{@render homeButton()}{/if}
     {#if inlineAddressMode&&layout==='top'}
       <div class="inline-address-slot" class:shown={inlineAddress} inert={!inlineAddress}>{@render addressField()}</div>
     {/if}
@@ -617,8 +631,8 @@ function keys(e:KeyboardEvent){
 <button class="split-divider" style:left={(splitRatio*100)+'%'} aria-label="Resize split view; use left and right arrows" on:pointerdown={resizeSplit} on:pointermove={resizeSplit} on:keydown={resizeByKey}></button>
 {/if}
   {#if panel==='settings'}
-<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" use:observeSheet bind:this={settingsSheet} tabindex="-1">
-    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
+<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" class:appearance-sheet={settingsSection==='Appearance'} use:observeSheet bind:this={settingsSheet} tabindex="-1">
+    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
   </div></div>
 {:else if panel==='pin'}
 <div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}}>
@@ -717,9 +731,9 @@ function keys(e:KeyboardEvent){
 .tab-brand-icon{width:100%;height:100%;object-fit:contain;display:block}
 .tab-icon:has(.tab-brand-icon){background:transparent}
 .tab-icon .icon{width:12px;height:12px;stroke-width:1.5}
-.close{width:22px;height:22px;display:grid;place-items:center;color:#a0a5ad;margin-right:3px;padding:0;opacity:0;transition:opacity .1s,color .1s}
+.close{width:22px;height:22px;display:grid;place-items:center;color:#a0a5ad;margin-right:3px;padding:0;opacity:0;pointer-events:none;transition:opacity .1s,color .1s}
 .close .icon{width:12px;height:12px}
-.tab:hover .close,.tab.active .close,.close:focus-visible{opacity:1}
+.tab:hover .close,.close:focus-visible,.browser.show-tab-close .tab .close{opacity:1;pointer-events:auto}
 .close:hover{color:#f0f2f4}
 .top .tab-zone{flex-direction:row;gap:4px;border-right:0;border-bottom:1px solid var(--line);padding:5px 6px;align-items:center;background:#191a1d}
 .top .tabs{flex-direction:row;flex:0 1 auto}
@@ -817,6 +831,7 @@ main.website{overflow:hidden}
 .scene .pin-main:hover b{background:rgba(39,43,50,.9);border-color:rgba(255,255,255,.16)}
 @media(max-width:680px){.browser{grid-template-columns:160px minmax(0,1fr)}.chrome{gap:4px;padding:0 6px}.wordmark{width:28px}.navigation button{width:26px}.home{padding-left:18px;padding-right:18px}.setup-panel{padding:22px}.sheet{width:calc(100% - 30px)}}
 @media (prefers-reduced-motion:reduce){:global(*){transition:none!important;animation:none!important;scroll-behavior:auto}}
+.browser.reduce-motion :global(*){transition:none!important;animation:none!important;scroll-behavior:auto}
 
 /* Drift chrome: a single graphite frame around the active canvas. */
 .browser{--frame:#202225;--canvas:#17191b;--control:#282b2f;--raised:#303338;--edge:#373a3f;--quiet:#aaafb6;--radius-control:8px;--radius-panel:13px;--bg:var(--canvas);--surface:var(--frame);--surface-2:var(--control);--line:var(--edge);--ink:#eff0f2;--muted:var(--quiet);grid-template-columns:178px minmax(0,1fr);grid-template-rows:50px minmax(0,1fr);background:var(--frame)}
@@ -921,11 +936,12 @@ main>.notice{z-index:5}
 .browser{--drift-ease:cubic-bezier(.2,.8,.2,1)}
 .settings-overlay{justify-items:center;align-items:center}
 .settings-sheet,main.website .settings-sheet{
- width:min(688px,calc(100% - 30px));height:min(524px,calc(100% - 28px));
+ width:min(688px,calc(100% - 30px));height:min(var(--settings-height,524px),calc(100% - 28px));
  pointer-events:auto;container-type:inline-size;
  border:0;border-radius:14px;box-shadow:0 15px 44px rgb(0 0 0/.30);
- overflow:hidden;animation:drift-panel-in 210ms var(--drift-ease) both
+ overflow:hidden;transition:height 190ms var(--drift-ease);animation:drift-panel-in 210ms var(--drift-ease) both
 }
+.settings-sheet.appearance-sheet{--settings-height:620px}
 main.website .settings-sheet{box-shadow:none;animation:drift-panel-cover 180ms var(--drift-ease) both}
 .settings-overlay:not(.over-site){background:rgb(10 12 14/.36);animation:drift-fade 180ms ease-out both}
 .shortcut-overlay .shortcut-sheet{animation:drift-panel-in 220ms var(--drift-ease) both}

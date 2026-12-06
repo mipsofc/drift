@@ -276,6 +276,16 @@ fn companion_page(app:&AppHandle)->Option<Webview>{
     app.get_webview(&label)
 }
 
+fn announce_open(app:&AppHandle,url:&Url){
+    let app=app.clone();
+    let target=url.to_string();
+    tauri::async_runtime::spawn(async move {
+        let Some(chrome)=app.get_webview("main") else { return; };
+        let Ok(payload)=serde_json::to_string(&target) else { return; };
+        let _=chrome.eval(format!("window.dispatchEvent(new CustomEvent('drift-open-url',{{detail:{payload}}}))"));
+    });
+}
+
 fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,viewport_radius:f64,clip:Option<PanelClip>)->Result<(),String>{
     let url=destination(addr)?;
     let label=tab_label(id);
@@ -292,11 +302,15 @@ fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,b:Rect,viewport_
     }
     let data=app.path().app_local_data_dir().map_err(err)?.join("browsing-profile");
     let chrome=app.get_window("main").ok_or("Drift's window was closed.")?;
+    let new_window_app=app.clone();
     let settings=WebviewBuilder::new(label,WebviewUrl::External(url))
         .data_directory(data)
         .disable_drag_drop_handler()
         .on_navigation(web_url)
-        .on_new_window(|_,_| NewWindowResponse::Deny)
+        .on_new_window(move |target,_| {
+            if web_url(&target){announce_open(&new_window_app,&target);}
+            NewWindowResponse::Deny
+        })
         .on_document_title_changed(|page,title| {
             if let (Ok(url), Ok(mut titles))=(page.url(),page.state::<PageTitle>().0.lock()){
                 titles.insert(page.label().to_owned(),(url,title.chars().take(256).collect()));

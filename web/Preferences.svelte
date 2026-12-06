@@ -41,11 +41,16 @@ export let engine='google';
 export let density='comfortable';
 export let toolbar='standard';
 export let iconStyle='outline';
+export let showHome=true;
+export let closeButtons:'hover'|'always'='hover';
+export let reduceMotion=false;
+export let linkTarget:'tab'|'same'='tab';
+export let rememberHistory=true;
 export let importPins:()=>void;
 export let dismiss:()=>void;
 export let updateImage:(event:Event,kind:'wallpaper'|'avatar'|'banner'|'shortcut')=>void;
 export let pinCount=0;
-const sections=[{name:'Appearance',icon:'appearance'},{name:'Shortcuts',icon:'grid'},{name:'Search',icon:'search'},{name:'History',icon:'history'},{name:'Profile',icon:'profile'},{name:'About',icon:'info'}];
+const sections=[{name:'Appearance',icon:'appearance'},{name:'Shortcuts',icon:'grid'},{name:'Search',icon:'search'},{name:'Browsing',icon:'globe'},{name:'History',icon:'history'},{name:'Profile',icon:'profile'},{name:'About',icon:'info'}];
 const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard photo'},{key:'custom',title:'Custom image',hint:'Choose a photo from your computer.'},{key:'plain',title:'Plain',hint:'Solid dark background'}];
 </script>
 
@@ -66,6 +71,7 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
           {#if item.icon==='appearance'}<rect x="4" y="5" width="16" height="14" rx="2.5"/><path data-icon-fill="" d="m4 15 5-5 4 4 3-2 4 4v.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/>
           {:else if item.icon==='grid'}<rect x="5" y="5" width="5" height="5" rx="1.25" data-icon-fill=""/><rect x="14" y="5" width="5" height="5" rx="1.25" data-icon-fill=""/><rect x="5" y="14" width="5" height="5" rx="1.25" data-icon-fill=""/><rect x="14" y="14" width="5" height="5" rx="1.25" data-icon-fill=""/>
           {:else if item.icon==='search'}<circle data-icon-fill="" cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>
+          {:else if item.icon==='globe'}<circle cx="12" cy="12" r="8"/><path d="M4 12h16"/><ellipse cx="12" cy="12" rx="3.4" ry="8"/>
           {:else if item.icon==='history'}<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>
           {:else if item.icon==="info"}<circle cx="12" cy="12" r="8"/><path d="M12 12v4m0-8h.01"/>{:else}<circle data-icon-fill="" cx="12" cy="9" r="3"/><path data-icon-outline-only d="M6 19v-1.5a6 5 0 0 1 12 0V19"/><path data-icon-filled-only d="M5 19a7 5.5 0 0 1 14 0 1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/>
           {/if}
@@ -115,11 +121,34 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
           <span>Icon style</span>
           {@render choices('Icon style', {outline:'Outline', filled:'Filled'}, iconStyle, (key)=>iconStyle=key)}
         </div>
+        <div class="setting-line">
+          <span>Home button</span>
+          {@render choices('Home button', {show:'Show', hide:'Hide'}, showHome?'show':'hide', (key)=>showHome=key==='show')}
+        </div>
+        <div class="setting-line">
+          <span>Tab close buttons</span>
+          {@render choices('Tab close buttons', {hover:'On hover', always:'Always'}, closeButtons, (key)=>closeButtons=key==='always'?'always':'hover')}
+        </div>
+        <div class="setting-line">
+          <span>Motion</span>
+          {@render choices('Motion', {full:'Full', reduced:'Reduced'}, reduceMotion?'reduced':'full', (key)=>reduceMotion=key==='reduced')}
+        </div>
       </div>
     {:else if section==='Shortcuts'}
       <div class="pref-group">
         <div class="setting-line"><span><strong>Saved sites</strong><small>{pinCount} {pinCount===1?'shortcut':'shortcuts'} on your new-tab page</small></span></div>
         <div class="setting-line"><span><strong>Import bookmarks</strong><small>Choose an HTML export from another browser.</small></span><button class="secondary" on:click={importPins}>Import</button></div>
+      </div>
+    {:else if section==='Browsing'}
+      <div class="pref-group">
+        <div class="setting-line search-setting">
+          <span><strong>Open links in</strong><small>For links that ask for a new window, like comment links.</small></span>
+          {@render choices('Open links in', {tab:'New tab', same:'Current tab'}, linkTarget, (key)=>linkTarget=key==='same'?'same':'tab')}
+        </div>
+        <div class="setting-line search-setting">
+          <span><strong>Remember browsing history</strong><small>Store visits and searches for the History section.</small></span>
+          {@render choices('Remember browsing history', {on:'On', off:'Off'}, rememberHistory?'on':'off', (key)=>rememberHistory=key==='on')}
+        </div>
       </div>
     {:else if section==='History'}
       {#if historyEntries.length}
@@ -244,6 +273,7 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
   place-items:center;
   flex:none;
   width:29px;
+  margin-right:-18px;
   height:29px;
   padding:0;
   border:0;
