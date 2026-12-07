@@ -112,6 +112,7 @@
       return {
         title: metadata.title.slice(0, 256),
         artist: metadata.artist.slice(0, 256),
+        album: metadata.album.slice(0, 256),
         playing,
         previous: !!mini?.onmessage || !!handlers.get("previoustrack"),
         next: !!mini?.onmessage || !!handlers.get("nexttrack"),

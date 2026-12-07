@@ -7,6 +7,7 @@
     source: Source;
     title: string;
     artist: string;
+    album?: string;
     playing: boolean;
     previous: boolean;
     next: boolean;
@@ -28,13 +29,26 @@
   let error = '';
   let revision = 0;
   let failedArtwork = '';
-  let trackChange: { previous: Playback; until: number } | null = null;
+  let trackChange: { artwork?: string; until: number } | null = null;
+  let artworkTrack: Playback | null = null;
+  let cover: string | undefined;
   let refreshNow = () => {};
   let trigger: HTMLButtonElement;
   let player: HTMLDivElement;
-  $: cover = trackChange?.previous.artwork === playback?.artwork &&
-    (trackChange?.previous.title !== playback?.title || trackChange?.previous.artist !== playback?.artist)
-    ? undefined : playback?.artwork;
+
+  function artworkForTrack(next: Playback) {
+    const known = artworkTrack;
+    const sameArtist = known?.artist === next.artist;
+    const sameTrack = sameArtist && known?.title === next.title;
+    const sameAlbum = sameArtist && !!next.album && known?.album === next.album;
+    const image = next.artwork ?? (next.artworkKey === known?.artworkKey ? known?.artwork : undefined);
+    // Glyph can publish the next song's metadata before replacing the old thumbnail.
+    if (image && (image !== known?.artwork || sameTrack || sameAlbum)) {
+      artworkTrack = { ...next, artwork: image };
+      return image;
+    }
+    return sameTrack ? known?.artwork : undefined;
+  }
 
   onMount(() => {
     let stopped = false;
@@ -56,7 +70,7 @@
           // Keep the current tab first when multiple Glyph tabs are playing.
           const ordered = previous?.kind === 'web' && tabIds.includes(previous.id)
             ? [previous.id, ...tabIds.filter(id => id !== previous.id)] : tabIds;
-          const knownArtwork = current?.artwork ? current.artworkKey ?? null : null;
+          const knownArtwork = artworkTrack?.artworkKey ?? null;
           const next = await invoke<Playback | null>('glyph_now_playing', { tabIds: ordered, previous, knownArtwork });
           if (stopped) return;
           if (snapshot === revision) {
@@ -64,16 +78,20 @@
             if (!sameSource) {
               volumeDraft = null;
               error = '';
+              if (next) artworkTrack = null;
             }
-            if (next && sameSource && knownArtwork && next.artworkKey === knownArtwork && !next.artwork) {
-              next.artwork = current?.artwork;
+            // A playback poll can briefly miss the audio session for the current source.
+            if (next && sameSource && next.volume === null && current) {
+              next.volume = current.volume;
             }
+            const nextCover = next ? artworkForTrack(next) : undefined;
             if (trackChange && (performance.now() >= trackChange.until ||
-                (next?.artwork && next.artwork !== trackChange.previous.artwork))) {
+                (nextCover && nextCover !== trackChange.artwork))) {
               trackChange = null;
             }
             if (next || !trackChange) {
               playback = next;
+              cover = nextCover;
               if (!next) expanded = false;
             }
           }
@@ -81,6 +99,7 @@
           if (!stopped && snapshot === revision && (!trackChange || performance.now() >= trackChange.until)) {
             trackChange = null;
             playback = null;
+            cover = undefined;
           }
         }
       }
@@ -106,7 +125,7 @@
     const changesTrack = action === 'previous' || action === 'next';
     try {
       await invoke('glyph_control', { source: current.source, action, volume });
-      if (changesTrack) trackChange = { previous: current, until: performance.now() + 2500 };
+      if (changesTrack) trackChange = { artwork: cover, until: performance.now() + 2500 };
       if (volume !== undefined) playback = { ...playback, volume };
       if (action === 'play' || action === 'pause') playback = { ...playback, playing: action === 'play' };
     } catch {

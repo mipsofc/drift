@@ -10,6 +10,8 @@ pub const WEB_INIT: &str = include_str!("glyph_web.js");
 struct Playback {
     title: String,
     artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    album: Option<String>,
     playing: bool,
     previous: bool,
     next: bool,

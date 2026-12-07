@@ -13,6 +13,8 @@ import NewTabGreeting from './NewTabGreeting.svelte';
 import GlyphPlayer from './GlyphPlayer.svelte';
 import {smoothWheel} from './smooth-wheel.js';
 import Setup from './Setup.svelte';
+import ReleaseNotesDialog from './ReleaseNotes.svelte';
+import {notesForLaunch,previewRelease,type ReleaseNotes} from './release-notes';
 import {cacheFavicon,cachePageTitle,loadPageCache,pageKey,siteKey} from './page-cache';
 import appIcon from './drift-icon.png';
 import {readSession,writeSession,rememberClosed,reopenTab,nextTabId,type ClosedTab,type SessionTab as Tab} from './session';
@@ -20,6 +22,7 @@ type Pin={url:string;title:string;folder?:string[];icon?:string;defaultIcon?:str
 type PinMetadata={title:string;icon:string};
 type Layout='side'|'top';
 const native=typeof window!=='undefined'&&'__TAURI_INTERNALS__' in window;
+const releaseNotesPreview=import.meta.env.DEV&&!native&&new URLSearchParams(window.location.search).get('release-notes')==='preview';
 const canMute=native&&/Win|Linux/i.test(navigator.platform);
 const chromeWindow=native?getCurrentWindow():null;
 let maximized=false;
@@ -34,6 +37,7 @@ async function captionAction(action:'minimize'|'maximize'|'close'){
 }
 let tabs:Tab[]=[{id:1,url:'',title:'New tab'}], current=1, next=2; let closed:ClosedTab[]=[];
 let layout:Layout='side', pins:Pin[]=[], address='', query='', panel='welcome', ready=false;
+let releaseNotes:ReleaseNotes|null=null;
 let settingsSection='Appearance', background='wallpaper', blurBackground=false, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, addressOpen=false, hydrated=false;
 let showNewTabGreeting=true;
 let glyphLayout:'off'|'island'|'card'='island';
@@ -96,12 +100,18 @@ onMount(()=>{
    tabs=restored.tabs;current=restored.current;next=restored.next;closed=restored.closed;
    address=tabs.find(t=>t.id===current)?.url??'';
  }catch{}
+ if(releaseNotesPreview){
+   releaseNotes=previewRelease;
+   if(!ready)panel='';
+ }else if(native){
+   try{releaseNotes=notesForLaunch(localStorage,ready);}catch{}
+ }
  hydrated=true;
  refreshCaption();
  observer=new ResizeObserver(updateGeometry);observer.observe(surface);
  if(native)void invoke('page_state').catch(report);
  if(native)timer=setInterval(async()=>{
-   const a=active, v=version, revision=historyRevision;if(!a?.url||a.sleeping||panel==='welcome'||busy||document.hidden)return;
+   const a=active, v=version, revision=historyRevision;if(!a?.url||a.sleeping||releaseNotes||panel==='welcome'||busy||document.hidden)return;
    try{const s=await invoke<{url:string;title:string;favicon?:{revision:number;png:number[]}}>('page_state',{knownFavicon});if(version!==v||!valid(s.url))return;
      if(s.favicon){
        pageIcons=cacheFavicon(pageIcons,s.url,s.favicon.png);
@@ -122,9 +132,14 @@ onMount(()=>{
  window.addEventListener('drift-open-url',openRequestedUrl);
   if(native)downloadTimer=setInterval(loadDownloads,550);
  window.addEventListener('pagehide',flushSession);
- if(ready&&address)sync(address,current);
+ if(ready&&address&&!releaseNotes)sync(address,current);
  return()=>{window.removeEventListener('drift-shortcut',nativeShortcut);window.removeEventListener('pagehide',flushSession);window.removeEventListener('drift-page-focus',focusPage);window.removeEventListener('drift-open-url',openRequestedUrl);observer.disconnect();cancelAnimationFrame(geometryFrame);clearTimeout(zoomTimer);clearTimeout(pinHoverTimer);clearTimeout(pinLookupTimer);if(timer)clearInterval(timer);if(downloadTimer)clearInterval(downloadTimer);};
 });
+function dismissReleaseNotes(){
+ releaseNotes=null;
+ if(releaseNotesPreview&&!ready)panel='welcome';
+ if(native&&ready&&active.url)sync(active.url);
+}
 function valid(url:unknown):url is string{try{if(typeof url!=='string')return false;const u=new URL(url);return /^https?:$/.test(u.protocol)&&!!u.hostname&&!u.username&&!u.password;}catch{return false}}
 function host(url:string){try{return new URL(url).hostname.replace(/^www\./,'');}catch{return url;}}
 function target(text:string){const input=text.trim();if(!input)return '';
@@ -169,7 +184,7 @@ function bounds(id=current){
 }
 function updateGeometry(){
  cancelAnimationFrame(geometryFrame);
- geometryFrame=requestAnimationFrame(()=>{const size=bounds();if(native&&active?.url&&!active.sleeping&&panel!=='welcome'&&!busy&&size)void invoke('page_rect',size).catch(()=>{});});
+ geometryFrame=requestAnimationFrame(()=>{const size=bounds();if(native&&active?.url&&!active.sleeping&&!releaseNotes&&panel!=='welcome'&&!busy&&size)void invoke('page_rect',size).catch(()=>{});});
 }
 function clearSplit(){if(split)split=null;}
 function closeTabMenu(){if(!spotMenu)return;spotMenu=null;void tick().then(updateGeometry);}
@@ -204,6 +219,7 @@ function resizeByKey(e:KeyboardEvent){
  e.preventDefault();splitRatio=Math.min(.75,Math.max(.25,splitRatio+(e.key==='ArrowRight'?.04:-.04)));updateGeometry();
 }
 function focusPage(e:Event){
+ if(releaseNotes)return;
  const id=(e as CustomEvent<number>).detail;
  if(panel==='settings'||panel==='downloads'){dismiss();return;}
  if(spotMenu){closeTabMenu();return;}
@@ -295,7 +311,7 @@ function sync(addr='',id=current){
    try{
      if(!native)return;
      const size=bounds(id);
-     if(addr&&size&&!tabs.find(t=>t.id===id)?.sleeping){
+     if(addr&&size&&!releaseNotes&&!tabs.find(t=>t.id===id)?.sleeping){
        const navigate=pendingNavigation.get(id)===addr;
        await invoke('page_show',{address:addr,tabId:id,navigate,muted:canMute&&!!tabs.find(t=>t.id===id)?.muted,...size});
        await invoke('page_rect',size);
@@ -475,6 +491,7 @@ async function pageZoom(change:number){
  }catch(e){report(e);}
 }
 function runShortcut(action:string) {
+ if(releaseNotes)return;
  switch(action) {
   case 'new': newTab(); break;
   case 'downloads': toggleDownloads(); break;
@@ -496,6 +513,7 @@ function runShortcut(action:string) {
 async function revealAddress(){if(toolbar==='minimal')addressOpen=true;await tick();field?.focus();field?.select();}
 function toggleAddress(){if(addressOpen)addressOpen=false;else void revealAddress();}
 function addressClickAway(e:PointerEvent){
+ if(releaseNotes)return;
  const el=e.target;if(!(el instanceof Element))return;
  if(spotMenu&&!el.closest('.tab-menu'))closeTabMenu();
  if(panel==='downloads'&&!el.closest('.downloads-sheet,.downloads-button'))dismiss();
@@ -506,6 +524,7 @@ function addressBlur(){if(addressOpen)addressOpen=false;}
 function nativeShortcut(e:Event){runShortcut((e as CustomEvent<string>).detail);}
 function middleTab(e:MouseEvent,id:number){if(e.button===1){e.preventDefault();closeTab(id);}}
 function keys(e:KeyboardEvent){
+ if(releaseNotes)return;
  if(panel==='unpin'){
    if(e.key==='Escape'){e.preventDefault();finishRemoval(false);}
    return;
@@ -734,6 +753,7 @@ function keys(e:KeyboardEvent){
       <Downloads entries={downloadEntries} onDismiss={dismiss}/>
     </div>
   {/if}
+  {#if releaseNotes}<ReleaseNotesDialog notes={releaseNotes} {reduceMotion} onDismiss={dismissReleaseNotes}/>{/if}
 </div>
 <style>
 :global(*){box-sizing:border-box}

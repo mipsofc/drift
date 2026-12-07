@@ -173,6 +173,11 @@ pub(super) fn now_playing(previous: Option<&Source>, known_artwork: Option<&str>
             .Artist()
             .map(|artist| artist.to_string_lossy().chars().take(256).collect())
             .unwrap_or_default();
+        let album = metadata
+            .AlbumTitle()
+            .ok()
+            .map(|album| album.to_string_lossy().chars().take(256).collect::<String>())
+            .filter(|album| !album.is_empty());
         // Glyph can update the media title before updating the thumbnail.
         let known_key = known_artwork.filter(|_| previous == Some(&source));
         let (artwork_key, artwork) = read_artwork(&metadata)
@@ -181,6 +186,7 @@ pub(super) fn now_playing(previous: Option<&Source>, known_artwork: Option<&str>
         let playback = Playback {
             title,
             artist,
+            album,
             playing,
             previous: controls.IsPreviousEnabled().unwrap_or(false),
             next: controls.IsNextEnabled().unwrap_or(false),
