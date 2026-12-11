@@ -17,10 +17,12 @@ import ReleaseNotesDialog from './ReleaseNotes.svelte';
 import {notesForLaunch,previewRelease,type ReleaseNotes} from './release-notes';
 import {cacheFavicon,cachePageTitle,loadPageCache,pageKey,siteKey} from './page-cache';
 import appIcon from './drift-icon.png';
+import christmasBackground from './christmas-2026.png';
 import {readSession,writeSession,rememberClosed,reopenTab,nextTabId,type ClosedTab,type SessionTab as Tab} from './session';
 type Pin={url:string;title:string;folder?:string[];icon?:string;defaultIcon?:string};
 type PinMetadata={title:string;icon:string};
 type Layout='side'|'top';
+type Theme='off'|'christmas';
 const native=typeof window!=='undefined'&&'__TAURI_INTERNALS__' in window;
 const releaseNotesPreview=import.meta.env.DEV&&!native&&new URLSearchParams(window.location.search).get('release-notes')==='preview';
 const canMute=native&&/Win|Linux/i.test(navigator.platform);
@@ -39,6 +41,7 @@ let tabs:Tab[]=[{id:1,url:'',title:'New tab'}], current=1, next=2; let closed:Cl
 let layout:Layout='side', pins:Pin[]=[], address='', query='', panel='welcome', ready=false;
 let releaseNotes:ReleaseNotes|null=null;
 let settingsSection='Appearance', background='wallpaper', blurBackground=false, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, addressOpen=false, hydrated=false;
+let theme:Theme='off';
 let showNewTabGreeting=true;
 let glyphLayout:'off'|'island'|'card'='island';
 let message='', busy=false, surface:HTMLElement, settingsSheet:HTMLElement, field:HTMLInputElement, pinTitle='',pinUrl='',pinIcon='';
@@ -67,7 +70,7 @@ $: schedulePinLookup(panel,pinAddress);
 $: inlineAddressMode=toolbar==='minimal'&&density==='compact';
 $: inlineAddress=inlineAddressMode&&addressOpen;
 $: floatingAddress=toolbar==='minimal'&&addressOpen&&!inlineAddressMode;
-$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,showNewTabGreeting,glyphLayout,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory});
+$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,showNewTabGreeting,glyphLayout,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory,theme});
 $: if(hydrated) saveSession(tabs,current,closed);
 function saveSession(snapshot:Tab[],selected:number,recent:ClosedTab[]){try{writeSession(localStorage,snapshot,selected,recent);}catch{}}
 function flushSession(){if(hydrated)saveSession(tabs,current,closed);}
@@ -94,6 +97,7 @@ onMount(()=>{
    reduceMotion=s.reduceMotion===true;
    linkTarget=s.linkTarget==='same'?'same':'tab';
    rememberHistory=s.rememberHistory!==false;
+   theme=s.theme==='christmas'?'christmas':'off';
  }}catch{}
  try{
    const restored=readSession(localStorage);
@@ -130,10 +134,13 @@ onMount(()=>{
  window.addEventListener('drift-shortcut',nativeShortcut);
  window.addEventListener('drift-page-focus',focusPage);
  window.addEventListener('drift-open-url',openRequestedUrl);
+ window.addEventListener('drift-extension',extensionNotice);
+ window.addEventListener('drift-extension-page',extensionPageNotice);
+ window.addEventListener('drift-page-loading',pageLoadingNotice);
   if(native)downloadTimer=setInterval(loadDownloads,550);
  window.addEventListener('pagehide',flushSession);
  if(ready&&address&&!releaseNotes)sync(address,current);
- return()=>{window.removeEventListener('drift-shortcut',nativeShortcut);window.removeEventListener('pagehide',flushSession);window.removeEventListener('drift-page-focus',focusPage);window.removeEventListener('drift-open-url',openRequestedUrl);observer.disconnect();cancelAnimationFrame(geometryFrame);clearTimeout(zoomTimer);clearTimeout(pinHoverTimer);clearTimeout(pinLookupTimer);if(timer)clearInterval(timer);if(downloadTimer)clearInterval(downloadTimer);};
+ return()=>{window.removeEventListener('drift-shortcut',nativeShortcut);window.removeEventListener('pagehide',flushSession);window.removeEventListener('drift-page-focus',focusPage);window.removeEventListener('drift-open-url',openRequestedUrl);window.removeEventListener('drift-extension',extensionNotice);window.removeEventListener('drift-extension-page',extensionPageNotice);window.removeEventListener('drift-page-loading',pageLoadingNotice);observer.disconnect();cancelAnimationFrame(geometryFrame);clearTimeout(zoomTimer);clearTimeout(zoomHideTimer);clearTimeout(tabMenuCloseTimer);clearTimeout(chromeMenuCloseTimer);clearTimeout(sheetCloseTimer);clearTimeout(pinHoverTimer);clearTimeout(pinLookupTimer);if(timer)clearInterval(timer);if(downloadTimer)clearInterval(downloadTimer);};
 });
 function dismissReleaseNotes(){
  releaseNotes=null;
@@ -152,7 +159,14 @@ function target(text:string){const input=text.trim();if(!input)return '';
 type Clip={x:number;y:number;width:number;height:number};
 type ViewRect=Clip&{viewportRadius:number;clip:(Clip&{radius:number})|null};
 type DownloadEntry={id:number;name:string;state:'in_progress'|'completed'|'interrupted'|'cancelled';received_bytes:number;total_bytes:number|null};
+type VolumeStatus={percent:number;active:boolean;routed:number;eligible:number;blocked:number;pending:number;media:number;crossOriginFrames:number;gain:number|null;ctxState:string|null};
 let split:[number,number]|null=null, splitRatio=.5, spotMenu:{id:number;x:number;y:number}|null=null;
+let extensionPageKind='', volumeDraft:number|null=null, volumeStatus:VolumeStatus|null=null;
+let chromeMenu:{x:number;y:number;link:string|null;image:string|null;editable:boolean;selection:string;hasFieldSelection:boolean}|null=null;
+let chromeMenuEl:HTMLElement, chromeMenuTarget:EventTarget|null=null;
+let loadingTabs=new Set<number>();
+let tabMenuClosing=false, chromeMenuClosing=false, sheetClosing:string|null=null;
+let tabMenuCloseTimer:ReturnType<typeof setTimeout>, chromeMenuCloseTimer:ReturnType<typeof setTimeout>, sheetCloseTimer:ReturnType<typeof setTimeout>;
 let downloadEntries:DownloadEntry[]=[], downloadTimer:ReturnType<typeof setInterval>|undefined, geometryFrame=0;
 let downloadsSheet:HTMLElement, tabMenu:HTMLElement;
 let downloadPosition={x:0,y:0};
@@ -170,7 +184,7 @@ function bounds(id=current){
  if(!surface)return null;
  const r=surface.getBoundingClientRect();
  const viewportRadius=parseFloat(getComputedStyle(surface).borderTopLeftRadius)||0;
- const overlay=panel==='settings'?settingsSheet:panel==='downloads'?downloadsSheet:spotMenu?tabMenu:null;
+ const overlay=panel==='settings'||sheetClosing==='settings'?settingsSheet:panel==='downloads'||sheetClosing==='downloads'?downloadsSheet:spotMenu?tabMenu:chromeMenu?chromeMenuEl:null;
  const s=overlay?.getBoundingClientRect(),radius=overlay?parseFloat(getComputedStyle(overlay).borderTopLeftRadius)||0:0;
  function slot(side:number):ViewRect {
    const cut=split?Math.round(r.width*splitRatio):r.width, gap=split?8:0;
@@ -187,13 +201,20 @@ function updateGeometry(){
  geometryFrame=requestAnimationFrame(()=>{const size=bounds();if(native&&active?.url&&!active.sleeping&&!releaseNotes&&panel!=='welcome'&&!busy&&size)void invoke('page_rect',size).catch(()=>{});});
 }
 function clearSplit(){if(split)split=null;}
-function closeTabMenu(){if(!spotMenu)return;spotMenu=null;void tick().then(updateGeometry);}
+function closeTabMenu(){
+ if(!spotMenu||tabMenuClosing)return;
+ tabMenuClosing=true;
+ tabMenuCloseTimer=setTimeout(()=>{spotMenu=null;tabMenuClosing=false;void tick().then(updateGeometry);},140);
+}
 function showTabMenu(e:MouseEvent|KeyboardEvent,tab:Tab){
  e.preventDefault();
  if(!tab.url||!ready||panel)return;
  const r=(e.currentTarget as HTMLElement).getBoundingClientRect();
  const menu={id:tab.id,x:Math.max(8,Math.min(window.innerWidth-228,e instanceof MouseEvent?e.clientX:r.left)),y:Math.max(8,e instanceof MouseEvent?e.clientY:r.bottom)};
  spotMenu=menu;
+ clearTimeout(tabMenuCloseTimer);tabMenuClosing=false;
+ closeChromeMenu(true);
+ volumeDraft=null;volumeStatus=null;void probeVolume(tab.id);
  void tick().then(()=>{
    if(spotMenu!==menu||!tabMenu)return;
    spotMenu={...menu,y:Math.max(8,Math.min(menu.y,window.innerHeight-tabMenu.offsetHeight-8))};
@@ -289,6 +310,129 @@ function observeSheet(node:HTMLElement){
  return {destroy:()=>resize.disconnect()};
 }
 function report(e:unknown){message=typeof e==='string'?e:e instanceof Error?e.message:'The page could not be opened.';}
+function extensionNotice(event:Event){const detail=(event as CustomEvent).detail as {message?:unknown}|undefined;if(detail&&typeof detail.message==='string')message=detail.message;}
+function isEditableElement(el:Element){
+ if(el instanceof HTMLInputElement)return !el.disabled&&!el.readOnly&&!['button','checkbox','radio','file','range','color'].includes(el.type.toLowerCase());
+ if(el instanceof HTMLTextAreaElement)return !el.disabled&&!el.readOnly;
+ return el instanceof HTMLElement&&el.isContentEditable;
+}
+function closeChromeMenu(instant=false){
+ if(!chromeMenu){chromeMenuTarget=null;return;}
+ if(instant||chromeMenuClosing){
+   clearTimeout(chromeMenuCloseTimer);chromeMenu=null;chromeMenuTarget=null;chromeMenuClosing=false;
+   void tick().then(updateGeometry);return;
+ }
+ chromeMenuClosing=true;
+ chromeMenuCloseTimer=setTimeout(()=>{chromeMenu=null;chromeMenuTarget=null;chromeMenuClosing=false;void tick().then(updateGeometry);},140);
+}
+function chromeContextMenu(e:MouseEvent){
+ if(releaseNotes)return;
+ const el=e.target instanceof Element?e.target:null;
+ if(!el||el.closest('.tab-menu,.chrome-context-menu,.extension-menu')||el.closest('.tab-title,.tab .close'))return;
+ e.preventDefault();
+ closeTabMenu();
+ clearTimeout(chromeMenuCloseTimer);chromeMenuClosing=false;
+ const linkEl=el.closest('a[href]') as HTMLAnchorElement|null;
+ const imageEl=(el.tagName==='IMG'?el:el.closest('img')) as HTMLImageElement|null;
+ const editable=isEditableElement(el);
+ let selection='';
+ if(editable&&(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)){
+   selection=el.value.slice(el.selectionStart??0,el.selectionEnd??0);
+ }else{
+   selection=String(window.getSelection()||'');
+ }
+ chromeMenuTarget=e.target;
+ chromeMenu={
+  x:Math.max(8,Math.min(window.innerWidth-228,e.clientX)),
+  y:Math.max(8,e.clientY),
+  link:linkEl?.href||null,
+  image:imageEl?(imageEl.currentSrc||imageEl.src||null):null,
+  editable,
+  selection,
+  hasFieldSelection:!!selection&&editable,
+ };
+ const menu=chromeMenu;
+ void tick().then(()=>{
+   if(chromeMenu!==menu||!chromeMenuEl)return;
+   const y=Math.max(8,Math.min(menu.y,window.innerHeight-chromeMenuEl.offsetHeight-8));
+   if(y!==menu.y)chromeMenu={...menu,y};
+   chromeMenuEl.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+   updateGeometry();
+ });
+}
+async function chromeCopyText(text:string){
+ try{await navigator.clipboard.writeText(text);return;}catch{}
+ const area=document.createElement('textarea');area.value=text;area.style.position='fixed';area.style.opacity='0';
+ document.body.append(area);area.select();
+ try{document.execCommand('copy');}catch{}
+ area.remove();
+}
+function chromeFieldCommand(command:string){
+ const t=chromeMenuTarget;
+ closeChromeMenu();
+ if(!(t instanceof HTMLElement))return;
+ t.focus();
+ if(command==='selectAll'&&t instanceof HTMLInputElement||command==='selectAll'&&t instanceof HTMLTextAreaElement)t.select();
+ else document.execCommand(command);
+}
+async function chromePaste(){
+ const t=chromeMenuTarget;
+ closeChromeMenu();
+ if(!(t instanceof HTMLElement))return;
+ t.focus();
+ try{
+  const text=await navigator.clipboard.readText();
+  if(text&&!document.execCommand('insertText',false,text)&&('value' in t)){
+    const field=t as HTMLInputElement;
+    field.value+=text;field.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+ }catch{document.execCommand('paste');}
+}
+function chromeMenuKeys(e:KeyboardEvent){
+ if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;
+ const items=Array.from(chromeMenuEl?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')??[]);
+ if(!items.length)return;
+ e.preventDefault();
+ const at=items.indexOf(document.activeElement as HTMLButtonElement);
+ items[(at<0?(e.key==='ArrowDown'?0:items.length-1):(at+(e.key==='ArrowDown'?1:-1)+items.length)%items.length)]?.focus();
+}
+function pageLoadingNotice(event:Event){
+ const detail=(event as CustomEvent).detail as {tabId?:unknown;loading?:unknown}|undefined;
+ if(typeof detail?.tabId!=='number'||typeof detail.loading!=='boolean')return;
+ if(detail.loading===loadingTabs.has(detail.tabId))return;
+ const next=new Set(loadingTabs);
+ if(detail.loading)next.add(detail.tabId);else next.delete(detail.tabId);
+ loadingTabs=next;
+}
+function extensionPageNotice(event:Event){
+ const detail=(event as CustomEvent).detail as {open?:unknown;kind?:unknown}|undefined;
+ extensionPageKind=detail?.open===true&&typeof detail.kind==='string'?detail.kind:'';
+}
+function closeExtensionPages(){
+ if(!extensionPageKind)return;
+ const kind=extensionPageKind;extensionPageKind='';
+ if(native)void invoke('extensions_close_page',{kind}).catch(()=>{});
+}
+async function probeVolume(id:number){
+ volumeStatus=null;
+ if(!native)return;
+ const tab=tabs.find(t=>t.id===id);
+ if(!tab?.url||tab.sleeping)return;
+ try{
+  const status=await invoke<VolumeStatus>('page_volume_state',{tabId:id});
+  if(spotMenu?.id===id)volumeStatus=status;
+ }catch{}
+}
+async function commitVolume(id:number,value:number){
+ const v=Math.min(600,Math.max(0,Math.round(value)));
+ volumeDraft=null;
+ if(!native)return;
+ try{
+  const status=await invoke<VolumeStatus>('page_set_volume',{tabId:id,volume:v});
+  if(spotMenu?.id===id)volumeStatus=status;
+  if(tabs.find(t=>t.id===id)?.url)replaceTab(id,{volume:v===100?undefined:v});
+ }catch(e){report(e);}
+}
 function replaceTab(id:number,change:Partial<Tab>){tabs=tabs.map(t=>t.id===id?{...t,...change}:t);}
 
 function toggleTabMute(id:number){
@@ -310,11 +454,15 @@ function sync(addr='',id=current){
    if(v!==version)return;await tick();if(v!==version)return;
    try{
      if(!native)return;
+     closeExtensionPages();
      const size=bounds(id);
      if(addr&&size&&!releaseNotes&&!tabs.find(t=>t.id===id)?.sleeping){
        const navigate=pendingNavigation.get(id)===addr;
        await invoke('page_show',{address:addr,tabId:id,navigate,muted:canMute&&!!tabs.find(t=>t.id===id)?.muted,...size});
        await invoke('page_rect',size);
+       for(const t of [tabs.find(t=>t.id===id),size.companion?tabs.find(t=>t.id===size.companion.tabId):undefined]){
+         if(t?.url&&t.volume!==undefined&&t.volume!==100)void invoke('page_set_volume',{tabId:t.id,volume:t.volume}).catch(()=>{});
+       }
        const mate=size.companion;if(mate?.navigate&&pendingNavigation.get(mate.tabId)===mate.address)pendingNavigation.delete(mate.tabId);
        if(navigate&&pendingNavigation.get(id)===addr)pendingNavigation.delete(id);
      }else await invoke('page_hide');
@@ -342,7 +490,24 @@ function runTabMenuKeys(e:KeyboardEvent){
  items[(at<0?(e.key==='ArrowDown'?0:items.length-1):(at+(e.key==='ArrowDown'?1:-1)+items.length)%items.length)].focus();
 }
 function newTab(){const id=nextTabId(tabs,next);next=id+1;const tab={id,title:'New tab',url:''};tabs=[...tabs,tab];selectTab(tab);void tick().then(()=>field?.focus());}
-function closeTab(id:number){const i=tabs.findIndex(t=>t.id===id);if(i<0)return;closed=rememberClosed(closed,tabs[i],i);const paired=!!split?.includes(id);if(paired)clearSplit();dropPage(id);tabs=tabs.filter(t=>t.id!==id);if(!tabs.length){newTab();return;}if(current===id)selectTab(tabs[Math.min(i,tabs.length-1)]);else if(paired)sync(active.url);}
+function closeTab(id:number){
+ const i=tabs.findIndex(t=>t.id===id);if(i<0)return;
+ const before=new Map([...document.querySelectorAll('.tab[data-tab]')].map(el=>[el.getAttribute('data-tab'),el.getBoundingClientRect()]));
+ if(loadingTabs.has(id)){const next=new Set(loadingTabs);next.delete(id);loadingTabs=next;}
+ closed=rememberClosed(closed,tabs[i],i);const paired=!!split?.includes(id);if(paired)clearSplit();dropPage(id);tabs=tabs.filter(t=>t.id!==id);
+ if(!tabs.length){newTab();return;}
+ if(current===id)selectTab(tabs[Math.min(i,tabs.length-1)]);else if(paired)sync(active.url);
+ void tick().then(()=>{
+   for(const el of document.querySelectorAll<HTMLElement>('.tab[data-tab]')){
+     const old=before.get(el.getAttribute('data-tab'));if(!old)continue;
+     const now=el.getBoundingClientRect(),dx=old.x-now.x,dy=old.y-now.y;
+     if(!dx&&!dy)continue;
+     el.style.transition='none';el.style.transform=`translate(${dx}px,${dy}px)`;void el.offsetHeight;
+     el.style.transition='transform 180ms var(--drift-ease-out,cubic-bezier(.2,.8,.2,1))';el.style.transform='';
+     setTimeout(()=>{if(!el.style.transform){el.style.transition='';}},190);
+   }
+ });
+}
 function reopenClosed(){
  const state=reopenTab(tabs,closed,next);if(!state)return;
  tabs=state.tabs;closed=state.closed;next=state.next;
@@ -375,15 +540,22 @@ function openHistoryEntry(url:string){
 function go(text:string){const u=target(text);if(!u){if(text.trim())message='Enter an HTTP or HTTPS address, or search the web.';return;}
  scanSnapshot=null;panel='';message='';query='';addressOpen=false;address=u;recordVisit(u);pendingNavigation.set(current,u);replaceTab(current,{url:u,title:pageTitles.get(pageKey(u))||host(u),sleeping:undefined});sync(u);
 }
-function home(){scanSnapshot=null;clearSplit();dropPage(current);panel='';message='';address='';replaceTab(current,{url:'',title:'New tab',sleeping:undefined,muted:undefined});sync();}
+function home(){scanSnapshot=null;clearSplit();dropPage(current);panel='';message='';address='';replaceTab(current,{url:'',title:'New tab',sleeping:undefined,muted:undefined,volume:undefined});sync();}
 function openPanel(name:string){
- spotMenu=null;if(name!=='scan')scanSnapshot=null;if(name==='pin'){pinFormVersion++;pinSaving=false;pinTitle='';pinUrl='';pinIcon='';pinDetails=undefined;}if(name==='downloads')placeDownloads();
+ spotMenu=null;tabMenuClosing=false;clearTimeout(tabMenuCloseTimer);sheetClosing=null;clearTimeout(sheetCloseTimer);if(name!=='scan')scanSnapshot=null;if(name==='pin'){pinFormVersion++;pinSaving=false;pinTitle='';pinUrl='';pinIcon='';pinDetails=undefined;}if(name==='downloads')placeDownloads();
  panel=name;message='';sync((name==='settings'||name==='downloads')&&ready?active.url:'');
  if(name==='settings'||name==='downloads')void tick().then(()=>{
    if(panel===name)focusOverlay(name==='settings'?settingsSheet:downloadsSheet);
  });
 }
-function dismiss(){if(panel==='scan')scanSnapshot=null;panel='';message='';sync(active.url);}
+function dismiss(){
+ if(panel==='scan')scanSnapshot=null;
+ if(panel==='settings'||panel==='downloads'){
+   sheetClosing=panel;clearTimeout(sheetCloseTimer);
+   sheetCloseTimer=setTimeout(()=>{sheetClosing=null;},170);
+ }
+ panel='';message='';sync(active.url);
+}
 
 function finish(){ready=true;dismiss();}
 async function nav(op:string){if(!active.url||panel||busy||!native)return;try{await invoke(op);}catch(e){report(e);}}
@@ -478,16 +650,16 @@ async function updateImage(e:Event,kind:'wallpaper'|'avatar'|'banner'|'shortcut'
  }catch(e){report(e);}finally{URL.revokeObjectURL(link);}
 }
 
-let zoomToast='', zoomTimer: ReturnType<typeof setTimeout>;
+let zoomToast='', zoomLeaving=false, zoomTimer: ReturnType<typeof setTimeout>, zoomHideTimer: ReturnType<typeof setTimeout>;
 async function pageZoom(change:number){
  if(!native||!active.url||active.sleeping||panel)return;
  const id=current;
  try{
   const value=await invoke<number>('page_zoom',{change});
   if(id!==current)return;
-  clearTimeout(zoomTimer);
+  clearTimeout(zoomTimer);clearTimeout(zoomHideTimer);zoomLeaving=false;
   zoomToast='Zoom '+value+'%';
-  zoomTimer=setTimeout(()=>zoomToast='',1400);
+  zoomTimer=setTimeout(()=>{zoomLeaving=true;zoomHideTimer=setTimeout(()=>{zoomToast='';zoomLeaving=false;},150);},1250);
  }catch(e){report(e);}
 }
 function runShortcut(action:string) {
@@ -515,6 +687,8 @@ function toggleAddress(){if(addressOpen)addressOpen=false;else void revealAddres
 function addressClickAway(e:PointerEvent){
  if(releaseNotes)return;
  const el=e.target;if(!(el instanceof Element))return;
+ if(extensionPageKind&&!el.closest('.tab-menu'))closeExtensionPages();
+ if(chromeMenu&&!el.closest('.chrome-context-menu'))closeChromeMenu();
  if(spotMenu&&!el.closest('.tab-menu'))closeTabMenu();
  if(panel==='downloads'&&!el.closest('.downloads-sheet,.downloads-button'))dismiss();
  else if(panel==='settings'&&!el.closest('.settings-sheet,.profile-button,.home-options')){if(ready)dismiss();else openPanel('welcome');}
@@ -530,7 +704,10 @@ function keys(e:KeyboardEvent){
    return;
  }
  const k=e.key.toLowerCase();
+ if(chromeMenu&&(k==='arrowdown'||k==='arrowup')){chromeMenuKeys(e);return;}
  if(spotMenu&&(k==='arrowdown'||k==='arrowup')){runTabMenuKeys(e);return;}
+ if(k==='escape'&&chromeMenu){e.preventDefault();closeChromeMenu();return;}
+ if(k==='escape'&&extensionPageKind){e.preventDefault();closeExtensionPages();return;}
  if(k==='escape'&&spotMenu){e.preventDefault();closeTabMenu();return;}
  if((e.ctrlKey||e.metaKey)&&!e.altKey){
   const action=k==='tab'?(e.shiftKey?'previous':'next'):k==='t'&&e.shiftKey?'reopen':k==='y'&&e.shiftKey?'scan-qr':native&&active.url&&(k==='='||k==='+')?'zoom-in':!e.shiftKey?({l:'address',t:'new',w:'close',r:'reload',j:'downloads',...(native&&active.url?{'-':'zoom-out','0':'zoom-reset'}:{})} as Record<string,string>)[k]:undefined;
@@ -548,7 +725,7 @@ function keys(e:KeyboardEvent){
     <button class="caption-close" type="button" title="Close" aria-label="Close window" on:click={()=>captionAction('close')}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
   </div>
 {/snippet}
-<svelte:window on:keydown={keys} on:pointerdown|capture={addressClickAway} on:blur={addressBlur} on:resize={resizeChrome}/>
+<svelte:window on:keydown={keys} on:pointerdown|capture={addressClickAway} on:blur={addressBlur} on:resize={resizeChrome} on:contextmenu|capture={chromeContextMenu}/>
 {#snippet homeButton()}
   <button type="button" class="tab-home" aria-label="Home" title="Home" on:click={home}>
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-outline-only d="m3 11 9-7 9 7M5 10v9a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1v-9"/><path data-icon-filled-only d="M10.8 3.8a2 2 0 0 1 2.4 0l7.4 5.8a1 1 0 0 1-.6 1.8h-1v7.1a1.5 1.5 0 0 1-1.5 1.5H14v-5a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v5H6.5A1.5 1.5 0 0 1 5 18.5v-7.1H4a1 1 0 0 1-.6-1.8z"/></svg>
@@ -617,7 +794,7 @@ function keys(e:KeyboardEvent){
     {/if}
     <div class="tabs">
       {#each tabs as tab (tab.id)}
-        <div class="tab" class:active={current===tab.id} class:sleeping={!!tab.sleeping}>
+        <div class="tab" data-tab={tab.id} class:active={current===tab.id} class:sleeping={!!tab.sleeping} class:loading={loadingTabs.has(tab.id)}>
           <button class="tab-title" on:contextmenu={(e)=>showTabMenu(e,tab)} on:keydown={(e)=>{if(e.key==="ContextMenu"||(e.shiftKey&&e.key==="F10"))showTabMenu(e,tab);}} on:auxclick={(e)=>middleTab(e,tab.id)} on:mousedown={(e)=>{if(e.button===1)e.preventDefault();}} aria-current={current===tab.id?'page':undefined} aria-label={canMute&&tab.muted?tab.title+' (muted)':undefined} title={tab.title+(tab.sleeping?' (asleep)':'')+(canMute&&tab.muted?' (muted)':'')} on:click={()=>selectTab(tab)}>
             <span class="tab-icon" aria-hidden="true">
               {#if tab.url&&pageIcons.has(siteKey(tab.url))}<SiteIcon url={tab.url} icon={pageIcons.get(siteKey(tab.url))}/>
@@ -629,6 +806,7 @@ function keys(e:KeyboardEvent){
             <span>{tab.title}</span>
           </button>
           <button class="close" aria-label={'Close '+tab.title} on:click={()=>closeTab(tab.id)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          <span class="tab-loading" aria-hidden="true"></span>
         </div>
       {/each}
     </div>
@@ -639,11 +817,24 @@ function keys(e:KeyboardEvent){
   {#if native&&layout==='side'&&toolbar==='minimal'&&!floatingAddress&&panel!=='welcome'}
   <div class="side-caption">{@render caption(!!active.url||panel==='welcome')}</div>
   {/if}
-  {#if zoomToast}<div class="zoom-note" role="status">{zoomToast}</div>{/if}
+  {#if zoomToast}<div class="zoom-note" class:zoom-leaving={zoomLeaving} role="status">{zoomToast}</div>{/if}
 {#if spotMenu}
 {@const muted=!!tabs.find(t=>t.id===spotMenu?.id)?.muted}
-<div class="tab-menu" role="group" aria-label="Tab actions" tabindex="-1" bind:this={tabMenu} style:left={spotMenu.x+'px'} style:top={spotMenu.y+'px'}>
+<div class="tab-menu" class:menu-exit={tabMenuClosing} role="group" aria-label="Tab actions" tabindex="-1" bind:this={tabMenu} style:left={spotMenu.x+'px'} style:top={spotMenu.y+'px'}>
   {#if canMute}<button on:click={()=>{if(spotMenu)toggleTabMute(spotMenu.id);}}>{@render speakerGlyph(!muted)}{muted?'Unmute tab':'Mute tab'}</button>{/if}
+  {#if native&&spotMenu.id&&tabs.find(t=>t.id===spotMenu.id)?.url}
+  {@const vtab=tabs.find(t=>t.id===spotMenu.id)}
+  {@const currentVolume=volumeDraft??vtab?.volume??100}
+  {@const boostUnavailable=!!volumeStatus&&volumeStatus.blocked>0&&volumeStatus.routed===0&&volumeStatus.eligible===0}
+  <div class="volume-controls" role="group" aria-label="Tab volume">
+    <span>Volume</span><span class="volume-value">{currentVolume}%</span>
+    <input type="range" min="0" max="600" step="10" value={currentVolume} disabled={boostUnavailable&&currentVolume===100} aria-label="Tab volume" aria-valuetext={currentVolume+' percent'}
+      on:input={(e)=>{if(spotMenu)volumeDraft=e.currentTarget.valueAsNumber;}}
+      on:change={(e)=>{if(spotMenu)void commitVolume(spotMenu.id,e.currentTarget.valueAsNumber);}}/>
+    {#if boostUnavailable}<p class="volume-note">Volume boost isn't available for this media.</p>
+    {:else if volumeStatus&&volumeStatus.blocked>0}<p class="volume-note">Some media can't be boosted (cross-origin without CORS) and keeps its own volume.</p>{/if}
+  </div>
+  {/if}
   <button disabled={!split?.includes(spotMenu.id)&&(spotMenu.id===current||!active.url||!!active.sleeping)} on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();applySplit(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M12 5v14"/></svg>{split?.includes(spotMenu.id)?'Exit split view':'Open beside current tab'}</button>
   <button on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();if(tabs.find(t=>t.id===id)?.sleeping)wakeTab(id);else sleepTab(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>{tabs.find(t=>t.id===spotMenu?.id)?.sleeping?'Wake tab':'Sleep tab'}</button>
 
@@ -656,14 +847,39 @@ function keys(e:KeyboardEvent){
 </div>
 {/if}
 
+{#if chromeMenu}
+<div class="tab-menu chrome-context-menu" class:menu-exit={chromeMenuClosing} role="menu" aria-label="Context menu" tabindex="-1" bind:this={chromeMenuEl} style:left={chromeMenu.x+'px'} style:top={chromeMenu.y+'px'}>
+  <button disabled={!active.url||!!panel} on:click={()=>{closeChromeMenu();void nav('page_back');}}>Back<span class="menu-shortcut">Alt+Left arrow</span></button>
+  <button disabled={!active.url||!!panel} on:click={()=>{closeChromeMenu();void nav('page_forward');}}>Forward<span class="menu-shortcut">Alt+Right arrow</span></button>
+  <button disabled={!active.url||!!panel} on:click={()=>{closeChromeMenu();void nav('page_reload');}}>Refresh<span class="menu-shortcut">Ctrl+R</span></button>
+  {#if chromeMenu.link&&valid(chromeMenu.link)}
+  <button on:click={()=>{const url=chromeMenu?.link||'';closeChromeMenu();if(linkTarget==='same')go(url);else{newTab();go(url);}}}>Open link in new tab</button>
+  <button on:click={()=>{const url=chromeMenu?.link||'';closeChromeMenu();void chromeCopyText(url);}}>Copy link address</button>
+  {/if}
+  {#if chromeMenu.image}
+  <button on:click={()=>{const url=chromeMenu?.image||'';closeChromeMenu();if(valid(url)){if(linkTarget==='same')go(url);else{newTab();go(url);}}}}>Open image in new tab</button>
+  <button on:click={()=>{const url=chromeMenu?.image||'';closeChromeMenu();void chromeCopyText(url);}}>Copy image address</button>
+  {/if}
+  {#if chromeMenu.editable}
+  <button disabled={!chromeMenu.hasFieldSelection} on:click={()=>chromeFieldCommand('cut')}>Cut</button>
+  <button disabled={!chromeMenu.hasFieldSelection} on:click={()=>chromeFieldCommand('copy')}>Copy</button>
+  <button on:click={()=>void chromePaste()}>Paste</button>
+  <button on:click={()=>chromeFieldCommand('selectAll')}>Select all</button>
+  {:else if chromeMenu.selection}
+  <button on:click={()=>{const text=chromeMenu?.selection||'';closeChromeMenu();void chromeCopyText(text);}}>Copy</button>
+  {/if}
+  <button disabled={!active.url||active.sleeping} on:click={()=>{closeChromeMenu();void invoke('page_print').catch(report);}}>Print…<span class="menu-shortcut">Ctrl+P</span></button>
+</div>
+{/if}
+
   <main bind:this={surface} class:website={!!active.url&&panel!=='welcome'} class:onboarding={panel==='welcome'}>
   {#if panel==='welcome'}
     <Setup bind:layout bind:engine bind:background bind:showNewTabGreeting bind:rememberHistory
       {searchLabel} {wallpaper} {blurBackground} {finish}
       openImport={()=>{settingsSection='Shortcuts';openPanel('settings');}} />
   {:else if !active.url}
-    <section inert={panel==='unpin'} class="home scene" class:fogline={background==='wallpaper'||background==='custom'&&!wallpaper} class:plain={background==='plain'} class:blurred={blurBackground&&background!=='plain'}>
-      <div class="scene-background" aria-hidden="true"><div class="scene-wallpaper">{#if background==='custom'&&wallpaper}<img src={wallpaper} alt=""/>{/if}</div></div>
+    <section inert={panel==='unpin'} class="home scene" class:christmas={theme==='christmas'} class:fogline={background==='wallpaper'||background==='custom'&&!wallpaper} class:plain={background==='plain'} class:blurred={blurBackground&&background!=='plain'}>
+      <div class="scene-background" aria-hidden="true"><div class="scene-wallpaper">{#if theme==='christmas'}<img class="christmas-wallpaper" src={christmasBackground} alt=""/>{:else if background==='custom'&&wallpaper}<img src={wallpaper} alt=""/>{/if}</div></div>
       {#if native&&glyphLayout!=='off'}
         <GlyphPlayer layout={glyphLayout} tabIds={tabs.filter(tab=>tab.url&&!tab.sleeping).map(tab=>tab.id)} {reduceMotion}/>
       {/if}
@@ -704,9 +920,9 @@ function keys(e:KeyboardEvent){
 {#if split&&active.url}
 <button class="split-divider" style:left={(splitRatio*100)+'%'} aria-label="Resize split view; use left and right arrows" on:pointerdown={resizeSplit} on:pointermove={resizeSplit} on:keydown={resizeByKey}></button>
 {/if}
-  {#if panel==='settings'}
-<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" use:observeSheet bind:this={settingsSheet} tabindex="-1">
-    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
+  {#if panel==='settings'||sheetClosing==='settings'}
+<div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" class:sheet-exit={sheetClosing==='settings'&&panel!=='settings'} use:observeSheet bind:this={settingsSheet} tabindex="-1">
+    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory bind:theme {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
   </div></div>
 {:else if panel==='pin'}
 <div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}}>
@@ -748,8 +964,8 @@ function keys(e:KeyboardEvent){
 {/if}
   {#if message&&panel!=="scan"}<div class="notice" role="status">{message}<button class="text-button" aria-label="Dismiss message" on:click={()=>message=''}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>{/if}
   </main>
-  {#if panel==='downloads'}
-    <div class="downloads-sheet" bind:this={downloadsSheet} use:observeSheet tabindex="-1" style:left={downloadPosition.x+'px'} style:top={downloadPosition.y+'px'} style:--available={(Math.max(90,window.innerHeight-downloadPosition.y-12))+'px'}>
+  {#if panel==='downloads'||sheetClosing==='downloads'}
+    <div class="downloads-sheet" class:sheet-exit={sheetClosing==='downloads'&&panel!=='downloads'} bind:this={downloadsSheet} use:observeSheet tabindex="-1" style:left={downloadPosition.x+'px'} style:top={downloadPosition.y+'px'} style:--available={(Math.max(90,window.innerHeight-downloadPosition.y-12))+'px'}>
       <Downloads entries={downloadEntries} onDismiss={dismiss}/>
     </div>
   {/if}
@@ -792,7 +1008,7 @@ function keys(e:KeyboardEvent){
 .address .pin-current .icon{width:14px;height:14px}
 .chrome .profile-button{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:#25282d;border:1px solid #34373d;color:#cfd3d8;flex:none;overflow:hidden;font-size:11px;font-weight:600;padding:0}
 .chrome .profile-button:hover{background:#2b2e34}
-.profile-button img{width:100%;height:100%;object-fit:cover}
+.profile-button img{width:100%;height:100%;min-width:0;min-height:0;object-fit:cover}
 .tab-zone{display:flex;flex-direction:column;overflow:hidden;min-width:0;min-height:0;background:#191b1f;border-right:1px solid var(--line);padding:8px}
 .rail-head{display:flex;justify-content:space-between;align-items:center;height:30px;color:#a1a7af;padding:0 1px 5px 8px;font-size:11.5px;font-weight:600}
 .rail-head button,.new-top{width:24px;height:24px;padding:0;display:grid;place-items:center;color:#a7acb4}
@@ -1066,7 +1282,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 
 .profile-actions{display:flex;align-items:center;gap:5px;flex:none}
 .browser.minimal.top .tab-zone .profile-actions{margin-left:auto}
-.downloads-button{width:28px;height:28px;display:grid;place-items:center;padding:0;border-radius:7px;color:var(--quiet);flex:none}
+.downloads-button{width:28px;height:28px;display:grid;place-items:center;padding:0;border:0;background:transparent;border-radius:7px;color:var(--quiet);flex:none}
 .downloads-button:hover,.downloads-button[aria-expanded=true]{background:var(--raised);color:var(--ink)}
 .downloads-sheet{position:fixed;z-index:13;width:min(324px,calc(100vw - 24px));max-height:var(--available,70vh);background:var(--frame);color:var(--ink);border:1px solid var(--edge);border-radius:13px;overflow:auto}
 .downloads-sheet:focus,.settings-sheet:focus,.tab-menu:focus{outline:none}
@@ -1107,12 +1323,14 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .wallpaper-actions .profile-button,.side-caption .profile-button{border-radius:50%;display:grid;place-items:center;overflow:hidden;font-size:11px;font-weight:600}
 .wallpaper-actions button:hover,.wallpaper-actions .downloads-button[aria-expanded=true]{background:#35383d;color:#fff}
 .side-caption .profile-actions{margin-right:9px}
-.side-caption .profile-button{width:26px;height:26px;padding:0;border:0;background:var(--raised);color:var(--ink)}
+.side-caption .profile-button{width:26px;height:26px;padding:0;margin-bottom:4px;border:0;background:var(--raised);color:var(--ink)}
 .side-caption .profile-button:hover{background:#41454b}
 /* Shared chrome finishes. Geometry and native hit areas stay unchanged. */
 .browser{
  --control:#282a2e;--raised:#34373b;--edge:#3a3d42;
  --hover:#292c30;--panel:#222427;--ui-motion:130ms ease-out;
+ --drift-hover:130ms;--drift-panel:210ms;--drift-exit:150ms;
+ --drift-ease-out:cubic-bezier(.2,.8,.2,1);--drift-ease-in:cubic-bezier(.5,0,.8,.35);
 }
 .chrome{gap:8px}
 .navigation{gap:1px}
@@ -1143,7 +1361,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 }
 .top .inline-address-slot.shown {flex-basis:clamp(145px,24vw,330px);margin-inline-end:0}
 .compact-toolbar .inline-address-slot {position:absolute;inset:0}
-.tab{height:32px;border-radius:7px;animation:none}
+.tab{height:32px;border-radius:7px;animation:drift-tab-in 170ms var(--drift-ease-out) both}
 .top .tab{width:clamp(112px,13.5vw,180px);height:28px}
 .tab.active{background:var(--raised);box-shadow:none}
 .tab:hover:not(.active){background:var(--hover);color:var(--ink)}
@@ -1157,6 +1375,7 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .chrome .profile-button,.tab-zone .profile-button,.side-caption .profile-button{width:28px;height:28px;border:0;background:var(--control);color:var(--ink)}
 .profile-actions .downloads-button{background:transparent;color:#c3c7cc}
 .browser .profile-actions :is(.downloads-button,.profile-button):hover,.browser .profile-actions .downloads-button[aria-expanded=true]{background:var(--raised);color:var(--ink)}
+.profile-actions .downloads-button .icon{width:20px;height:20px;display:block}
 .scene-background{background:none}
 .scene-background::after{display:block;background:rgb(10 14 18 / .28)}
 .scene .home-search{height:44px;padding-inline:13px 7px;border-radius:12px;background:#222428;transition:background-color var(--ui-motion)}
@@ -1216,8 +1435,37 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .shortcut-overlay .qr-sheet{max-width:690px;width:min(690px,calc(100% - 24px));padding:0;overscroll-behavior:contain;animation:drift-panel-cover 150ms ease-out both}
 .shortcut-overlay .qr-sheet.page-scan{position:absolute;inset:0 0 0 auto;width:auto;max-width:none;max-height:none;overflow:hidden;border-radius:inherit;animation:none}
 .capture-message{padding:10px 18px 0;margin:0;font-size:12px}
+.volume-controls{display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center;margin:3px 2px 0;padding:7px 6px 5px;border-top:1px solid var(--edge);color:var(--muted);font-size:12px}
+.volume-controls input{grid-column:1/-1;width:100%;min-width:0;height:22px;accent-color:var(--accent,#fff);cursor:pointer}
+.volume-controls input:disabled{cursor:default}
+.volume-value{font-variant-numeric:tabular-nums;color:var(--ink)}
+.volume-note{grid-column:1/-1;margin:0;color:var(--muted);font-size:11.5px;line-height:1.4}
 .zoom-controls{display:flex;align-items:center;gap:4px;margin:3px 2px 0;padding-top:5px;border-top:1px solid var(--edge);color:var(--muted);font-size:12px}
 .zoom-controls span{margin-inline:6px auto}
 .tab-menu .zoom-controls button{width:auto;min-width:27px;min-height:27px;padding:0 5px;justify-content:center;font-variant-numeric:tabular-nums}
-.zoom-note{position:fixed;z-index:14;right:12px;bottom:12px;background:var(--panel);color:var(--ink);border:1px solid var(--edge);border-radius:7px;padding:6px 9px;font-size:12px;pointer-events:none;font-variant-numeric:tabular-nums}
+.zoom-note{position:fixed;z-index:14;right:12px;bottom:12px;background:var(--panel);color:var(--ink);border:1px solid var(--edge);border-radius:7px;padding:6px 9px;font-size:12px;pointer-events:none;font-variant-numeric:tabular-nums;animation:drift-reveal 160ms var(--drift-ease-out) both}
+.zoom-note.zoom-leaving{animation:drift-fade-out var(--drift-exit) var(--drift-ease-in) both}
+.tab-menu{animation:drift-menu-in 140ms var(--drift-ease-out) both;transform-origin:top left}
+.tab-menu.menu-exit{animation:drift-menu-out var(--drift-exit) var(--drift-ease-in) both;pointer-events:none}
+.downloads-sheet{animation:drift-sheet-in 180ms var(--drift-ease-out) both;transform-origin:top right}
+.sheet-exit{animation:drift-panel-out var(--drift-exit) var(--drift-ease-in) both!important;pointer-events:none!important}
+.chrome button,.tab-zone button,.text-button,.downloads-button,.tab-title,.close,.icon-button,.pin-main,.quick-add,.caption-buttons button{transition:background-color var(--drift-hover) var(--drift-ease-out),color var(--drift-hover) var(--drift-ease-out),opacity var(--drift-hover) var(--drift-ease-out)}
+@keyframes drift-menu-in{from{opacity:0;transform:translateY(-3px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes drift-menu-out{to{opacity:0;transform:translateY(-2px) scale(.98)}}
+@keyframes drift-sheet-in{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes drift-panel-out{to{opacity:0;transform:translateY(4px) scale(.99)}}
+@keyframes drift-fade-out{to{opacity:0;transform:translateY(2px)}}
+.menu-shortcut{margin-left:auto;padding-left:18px;color:var(--muted);white-space:nowrap}
+/* Context-menu items highlight on hover only, with no focus outline
+   (opening the menu focuses its first enabled item). */
+.chrome-context-menu button:focus-visible{background:transparent;outline:none}
+.tab-loading{display:none;position:absolute;left:8px;right:8px;bottom:2px;height:2px;border-radius:2px;overflow:hidden}
+.tab.loading .tab-loading{display:block}
+.tab-loading::after{content:'';position:absolute;top:0;bottom:0;left:0;width:38%;border-radius:2px;background:var(--accent,#fff);animation:drift-tab-loading 1.15s ease-in-out infinite}
+@keyframes drift-tab-loading{0%{transform:translateX(-110%)}100%{transform:translateX(272%)}}
+
+/* Christmas 2026: swaps the new-tab wallpaper for a festive scene. */
+.scene.christmas .scene-background{display:block;background:rgb(8 10 14 / .3)}
+.scene.christmas .scene-background::after{display:none}
+.scene.christmas .home-search:focus-within{border-color:#c5d9ea}
 </style>

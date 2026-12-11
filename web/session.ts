@@ -1,4 +1,4 @@
-export type SessionTab = {id:number;url:string;title:string;sleeping?:true;muted?:true};
+export type SessionTab = {id:number;url:string;title:string;sleeping?:true;muted?:true;volume?:number};
 export type ClosedTab = {tab:SessionTab;index:number};
 export type BrowserSession = {tabs:SessionTab[];current:number;closed:ClosedTab[];next:number};
 export type SessionStorage = Pick<Storage,'getItem'|'setItem'>;
@@ -35,9 +35,11 @@ function clean(value:unknown):SessionTab|null {
     const t=o.title.slice(0,MAX_TITLE).replace(/[\x00-\x1f\x7f]/g,' ').trim();
     if(t)title=t;
   }
+  const volume=typeof o.volume==='number'&&Number.isInteger(o.volume)&&o.volume>=0&&o.volume<=600&&o.volume!==100?o.volume:undefined;
   return {id,url,title:title||'New tab',
     ...(url&&o.sleeping===true?{sleeping:true as const}:{}),
-    ...(url&&o.muted===true?{muted:true as const}:{})};
+    ...(url&&o.muted===true?{muted:true as const}:{}),
+    ...(url&&volume!==undefined?{volume}:{})};
 }
 export function nextTabId(tabs:SessionTab[], candidate=1):number {
   let next=number(candidate,1,MAX_ID)??1;

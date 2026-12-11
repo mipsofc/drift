@@ -1,0 +1,53 @@
+[
+ {
+  "name": "sessionid",
+  "value": "abc123",
+  "domain": ".example.com",
+  "path": "/",
+  "secure": true,
+  "httpOnly": true,
+  "hostOnly": false,
+  "session": false,
+  "expirationDate": 1810000000,
+  "sameSite": "lax",
+  "storeId": "0"
+ },
+ {
+  "name": "pref",
+  "value": "dark",
+  "domain": "app.example.org",
+  "path": "/settings",
+  "secure": true,
+  "httpOnly": false,
+  "hostOnly": true,
+  "session": true,
+  "sameSite": "strict",
+  "storeId": "0"
+ },
+ {
+  "name": "tracker",
+  "value": "xyz",
+  "domain": ".ads.test",
+  "path": "/",
+  "secure": true,
+  "httpOnly": true,
+  "hostOnly": false,
+  "session": false,
+  "expirationDate": 1810000000,
+  "sameSite": "no_restriction",
+  "storeId": "0"
+ },
+ {
+  "name": "old",
+  "value": "gone",
+  "domain": ".expired.test",
+  "path": "/",
+  "secure": false,
+  "httpOnly": false,
+  "hostOnly": false,
+  "session": false,
+  "expirationDate": 1000000000,
+  "sameSite": "unspecified",
+  "storeId": "0"
+ }
+]

@@ -1,6 +1,6 @@
 {
   "productName": "Drift",
-  "version": "0.1.15",
+  "version": "0.1.17",
   "identifier": "com.mips.drift",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -33,7 +33,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE5OUJCMDk3NjYzQ0RGNUUKUldSZTN6eG1sN0NicVc5WEFNNldET0JvaUtuVGhGZnd5WlA2N05BRkl3a2JTYmZkeVFXUTlSbDUK",
       "endpoints": [
-        "https://github.com/flereofc/drift/releases/latest/download/latest.json"
+        "https://github.com/mipsofc/drift/releases/latest/download/latest.json"
       ]
     }
   },

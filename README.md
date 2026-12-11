@@ -2,7 +2,7 @@
 
 A small Windows browser built with Rust, Tauri, Svelte and WebView2. Put tabs across the top or along the side, keep the toolbar minimal, and make the new tab page your own.
 
-[Download Drift for Windows](https://github.com/flereofc/drift/releases/latest)
+[Download Drift for Windows](https://github.com/mipsofc/drift/releases/latest)
 
 Under **Assets**, download the file ending in `x64-setup.exe`. Drift targets 64-bit Windows with WebView2. The installer does not currently have a Windows publisher certificate. Drift verifies its in-app updates separately.
 
@@ -11,6 +11,8 @@ Under **Assets**, download the file ending in `x64-setup.exe`. Drift targets 64-
 - Press **Ctrl+Shift+Y** and drag around a QR code on the current page. Review the decoded URL before opening it. You can also scan from the active tab’s right-click menu. Images are processed locally.
 - Right-click the active tab to copy a clean link or change page zoom.
 - Put two pages side by side or use Sleep Tab to unload a page. Drift restores your tab list and loads background tabs when selected.
+- Load Chrome extensions in **Settings → Extensions** by pasting a Chrome Web Store link or choosing an unpacked folder. Content scripts and background pages run. Extensions that declare a popup or options page get **Config** / **Options** in their ⋯ menu, opened in a small window sharing the browsing profile. One verified limit: from inside a popup, `chrome.tabs.query({active: true, currentWindow: true})` returns the popup itself rather than your page in this WebView2 runtime, so extensions that look up the current tab from their popup may not work as they do in Chrome. Toolbar buttons themselves still have no place to appear.
+- **Settings → Browsing → Cookies** imports and backs up all cookies as encrypted `.ckz` files compatible with the “Cookie Backup and Restore” Chrome extension (SJCL/AES-CCM). Backing up requires Windows Hello or a PIN.
 - Import bookmarks from an HTML export in **Settings → Shortcuts**. Check for updates in **Settings → About**.
 
 Drift is an early preview, not an audited daily browser.
@@ -25,13 +27,13 @@ npm.cmd ci
 node --test web/session.test.mjs web/page-tools.test.mjs
 ```
 
-The executable is at `src-tauri/target/release/drift-browser.exe`. For an unsigned local installer:
+The executable is at `src-tauri/target/release/drift-browser.exe`. To try extension loading, point **Settings → Extensions** at `tests/fixtures/drift-test-extension`, which adds a small badge to each page. For an unsigned local installer:
 
 ```powershell
 npm.cmd run tauri -- build --bundles nsis --target x86_64-pc-windows-msvc --config src-tauri/tauri.installer.conf.json
 ```
 
-[Report a bug](https://github.com/flereofc/drift/issues/new) with your Drift version and steps to reproduce it.
+[Report a bug](https://github.com/mipsofc/drift/issues/new) with your Drift version and steps to reproduce it.
 
 ## License
 

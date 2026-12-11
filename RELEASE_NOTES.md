@@ -1,7 +1,14 @@
-# Drift 0.1.15
+# Drift 0.1.17
 
-- Drift shows what’s new on the first launch after an update. Release notes open above the browser, with a blurred backdrop, before your tabs are restored.
-- Glyph keeps the volume slider visible when you quickly open and close the player.
-- Glyph refreshes the cover when the song changes and clears the previous cover while waiting for new artwork.
+- Extension popups and options pages now open from an extension's ⋯ menu in Settings in a small window sharing the browsing profile. One verified limit: WebView2 reports the popup itself as the active tab to `chrome.tabs.query`, so extensions that look up the current tab from their popup may not work as they do in Chrome.
+- Per-tab volume boost from 0–600% in the tab menu, using Web Audio. Media that can't be routed safely (cross-origin without CORS) is left at its own volume and marked unavailable; at 100% a fresh page's audio is untouched.
+- Settings → Browsing → Cookies imports and backs up all cookies as encrypted .ckz files compatible with the “Cookie Backup and Restore” Chrome extension (SJCL). Backing up requires Windows Hello or a PIN.
+- Right-click menus are now Drift's own styled menus everywhere, loading tabs show a progress line, Settings is grouped into collapsible categories, and animations across panels, menus, tabs, and lists are unified and respect reduced-motion settings.
+
+# Drift 0.1.16
+
+- Settings has a new Themes tab. Christmas 2026 gives the new tab a festive scene, and it stays off unless you turn it on.
+- Reinstalling an extension from the Chrome Web Store now replaces the existing copy instead of reporting a load error. uBlock Origin Lite updates cleanly.
+- Settings text fields keep their dark fill when focused instead of turning white.
 
 Download the Windows x64 installer under **Assets**, or update in Drift under **Settings → About → Check for updates**.

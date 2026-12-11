@@ -42,6 +42,14 @@ test('limits closed state, wraps large IDs, and tolerates unavailable storage',(
  assert.equal(writeSession(denied,[tab(1)],1,[]),false);
 });
 
+test('keeps a valid per-tab volume and drops invalid or default levels',()=>{
+ const storage=mock();
+ const tabs=[{...tab(1),volume:250},{...tab(2),volume:100},{...tab(3),volume:601},{...tab(4),volume:150.5},{...tab(5),volume:0},{...tab(6,''),volume:400}];
+ assert(writeSession(storage,tabs,1,[]));
+ const restored=readSession(storage);
+ assert.deepEqual(restored.tabs.map(t=>[t.id,t.volume]),[[1,250],[2,undefined],[3,undefined],[4,undefined],[5,0],[6,undefined]]);
+});
+
 test('keeps a sleeping website and URL in session state, but reopening wakes it',()=>{
  const storage=mock();
  const asleep={...tab(1),sleeping:true};

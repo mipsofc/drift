@@ -36,7 +36,7 @@ $out=Join-Path $PSScriptRoot "releases\$tag"
 New-Item -Path $out -ItemType Directory -Force | Out-Null
 Copy-Item -LiteralPath $installer -Destination $out -Force
 Copy-Item -LiteralPath "$installer.sig" -Destination $out -Force
-$platform=[ordered]@{url="https://github.com/flereofc/drift/releases/download/$tag/$name";signature=$sig}
+$platform=[ordered]@{url="https://github.com/mipsofc/drift/releases/download/$tag/$name";signature=$sig}
 $manifest=[ordered]@{version=$version;platforms=[ordered]@{'windows-x86_64'=$platform}}
 [IO.File]::WriteAllText((Join-Path $out 'latest.json'),($manifest | ConvertTo-Json -Depth 5))
 if((Get-FileHash -LiteralPath $installer).Hash -ne (Get-FileHash -LiteralPath (Join-Path $out $name)).Hash){throw 'Installer copy could not be verified'}

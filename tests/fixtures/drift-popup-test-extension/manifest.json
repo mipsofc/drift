@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Drift Popup Test",
+  "version": "1.0.0",
+  "description": "Reports what chrome.tabs.query returns inside an extension popup, to check WebView2 behavior.",
+  "permissions": ["tabs"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Drift Popup Test"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  }
+}

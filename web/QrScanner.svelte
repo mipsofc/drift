@@ -153,6 +153,7 @@
  svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
  button,.file{position:relative;display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 10px;border:0;border-radius:6px;background:var(--raised);color:var(--ink);font-size:12px;cursor:pointer}
  button:not(:disabled):hover,.file:hover{background:#45484d}
+ button,.file{transition:background-color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)),color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)),filter var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1))}
  .close{width:28px;height:28px;padding:0;background:transparent}
  .file input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
  .file:focus-within{background:#454e59;color:#fff}

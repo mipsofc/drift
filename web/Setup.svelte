@@ -124,6 +124,7 @@
     color: #c9c9c9;
     font-size: 13px;
     text-align: center;
+    transition: background-color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)), color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1));
   }
   .choices label:hover span { background: #303030; color: #fff; }
   .choices input:checked + span { background: #d0d0d0; color: #171717; font-weight: 600; }
@@ -133,7 +134,7 @@
   .toggles input { width: 14px; height: 14px; margin: 0; accent-color: #d0d0d0; }
   .toggles input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px 15px; align-items: center; }
-  .actions button { min-height: 32px; border: 0; border-radius: 7px; padding: 0 10px; font-size: 13px; }
+  .actions button { min-height: 32px; border: 0; border-radius: 7px; padding: 0 10px; font-size: 13px; transition: background-color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)), color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)); }
   .primary { background: #ddd; color: #161616; font-weight: 650; }
   .primary:hover { background: #d0d0d0; }
   .import { background: transparent; color: #d8d8d8; }

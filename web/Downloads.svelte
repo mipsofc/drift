@@ -70,6 +70,8 @@
   ul { list-style: none; margin: 0; padding: 3px 0 6px; border-top: 1px solid var(--line, #373a3f); max-block-size: min(350px, 55dvh); overflow-y: auto; overscroll-behavior: contain; scrollbar-color: #53585f transparent; scrollbar-width: thin; }
   li { padding: 10px 0; margin: 0 16px; }
   li + li { border-top: 1px solid var(--line-soft, #35383d); }
+  li { animation: dl-item-in 160ms var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)) both; }
+  @keyframes dl-item-in { from { opacity:0; transform:translateY(3px); } to { opacity:1; transform:none; } }
   .name { font-size: 13px; line-height: 1.4; font-weight: 550; overflow-wrap: anywhere; }
   .status, .empty { font-size: 12px; line-height: 1.45; color: var(--muted, #aab0b6); }
   .status { margin-top: 3px; font-variant-numeric: tabular-nums; }

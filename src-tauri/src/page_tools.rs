@@ -1,3 +1,160 @@
+pub const VOLUME_INIT: &str = include_str!("volume_boost_web.js");
+pub const CONTEXT_MENU_INIT: &str = include_str!("page_context_menu_web.js");
+
+/// Turns off WebView2's native context menu; Drift draws its own styled
+/// menu instead (injected script for pages, App chrome for Drift's UI).
+pub fn disable_default_context_menus(page: &tauri::Webview) {
+    #[cfg(windows)]
+    {
+        use windows_core::Interface;
+        let _ = page.with_webview(|platform| unsafe {
+            let _ = platform.controller().CoreWebView2()
+                .and_then(|core| core.Settings())
+                .map(|settings| {
+                    let _ = settings.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings>()
+                        .map(|s| s.SetAreDefaultContextMenusEnabled(false));
+                    // Never let Edge offer its own password save prompt.
+                    let _ = settings.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4>()
+                        .map(|s| s.SetIsPasswordAutosaveEnabled(false));
+                });
+        }).map_err(|_| ());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = page;
+    }
+}
+
+#[cfg(windows)]
+pub async fn print(page: tauri::Webview) -> Result<(), String> {
+    page.eval("window.print()").map_err(|_| "The page is no longer available.".to_owned())
+}
+
+#[cfg(not(windows))]
+pub async fn print(_page: tauri::Webview) -> Result<(), String> {
+    Err("Printing is unavailable on this platform.".into())
+}
+
+/// Per-tab volume percentages (0-600), keyed by tab webview label. Kept in
+/// Rust so a fresh document can be re-boosted when it finishes loading,
+/// whether Drift's chrome re-applies the level or not.
+#[derive(Default)]
+pub struct TabVolumes(pub std::sync::Mutex<std::collections::HashMap<String, u32>>);
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeStatus {
+    pub percent: u32,
+    pub active: bool,
+    pub routed: u32,
+    pub eligible: u32,
+    pub blocked: u32,
+    pub pending: u32,
+    pub media: u32,
+    pub cross_origin_frames: u32,
+    pub gain: Option<f64>,
+    pub ctx_state: Option<String>,
+}
+
+impl VolumeStatus {
+    fn stored(percent: u32) -> Self {
+        VolumeStatus {
+            percent,
+            active: percent != 100,
+            routed: 0,
+            eligible: 0,
+            blocked: 0,
+            pending: 0,
+            media: 0,
+            cross_origin_frames: 0,
+            gain: None,
+            ctx_state: None,
+        }
+    }
+}
+
+fn volume_arg(value: &str) -> String {
+    // Only ever a validated integer or the literal "status" from Rust.
+    value.to_owned()
+}
+
+async fn volume_eval(page: &tauri::Webview, argument: &str) -> Option<VolumeStatus> {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    page.eval_with_callback(
+        format!("window.__driftVolumeBoost?.({}) ?? null", volume_arg(argument)),
+        move |value| {
+            let _ = send.try_send(value);
+        },
+    )
+    .ok()?;
+    let json = tauri::async_runtime::spawn_blocking(move || {
+        receive.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    })
+    .await
+    .ok()
+    .flatten()?;
+    serde_json::from_str::<VolumeStatus>(&json).ok()
+}
+
+/// Applies a stored level to a freshly loaded page. A no-op at 100% on a
+/// fresh document: the injected script leaves the audio untouched then.
+#[cfg(windows)]
+pub fn reapply_volume(app: &tauri::AppHandle, page: &tauri::Webview) {
+    use tauri::Manager;
+    let percent = app.state::<TabVolumes>().0.lock().ok()
+        .and_then(|volumes| volumes.get(page.label()).copied());
+    if let Some(percent) = percent {
+        let _ = page.eval(format!("window.__driftVolumeBoost?.({percent})"));
+    }
+}
+
+#[tauri::command]
+pub async fn page_set_volume(
+    caller: tauri::Webview,
+    app: tauri::AppHandle,
+    tab_id: u32,
+    volume: u32,
+) -> Result<VolumeStatus, String> {
+    use tauri::Manager;
+    crate::caller_ok(&caller)?;
+    if volume > 600 {
+        return Err("Volume must be between 0% and 600%.".into());
+    }
+    let label = super::tab_label(tab_id);
+    {
+        use tauri::Manager;
+        let volumes = app.state::<TabVolumes>();
+        let mut volumes = volumes.0.lock().map_err(|_| "Could not save this tab's volume.")?;
+        volumes.insert(label.clone(), volume);
+    }
+    if let Some(page) = app.get_webview(&label) {
+        if let Some(status) = volume_eval(&page, &volume.to_string()).await {
+            return Ok(status);
+        }
+    }
+    Ok(VolumeStatus::stored(volume))
+}
+
+#[tauri::command]
+pub async fn page_volume_state(
+    caller: tauri::Webview,
+    app: tauri::AppHandle,
+    tab_id: u32,
+) -> Result<VolumeStatus, String> {
+    crate::caller_ok(&caller)?;
+    use tauri::Manager;
+    let label = super::tab_label(tab_id);
+    let percent = app.state::<TabVolumes>().0.lock().ok()
+        .and_then(|volumes| volumes.get(&label).copied())
+        .unwrap_or(100);
+    if let Some(page) = app.get_webview(&label) {
+        if let Some(status) = volume_eval(&page, "\"status\"").await {
+            return Ok(status);
+        }
+    }
+    Ok(VolumeStatus::stored(percent))
+}
+
 #[cfg(windows)]
 pub fn set_menu_blur(page: &tauri::Webview, enabled: bool) {
     let _ = page.eval(format!("{}({enabled})", include_str!("page_menu_blur.js")));

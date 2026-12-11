@@ -57,7 +57,6 @@ pub fn downloads_list(caller: Webview, downloads: State<'_, Downloads>) -> Resul
 #[cfg(windows)]
 pub fn watch_downloads(page: &Webview) -> tauri::Result<()> {
     use tauri::Manager;
-    use tauri_plugin_dialog::DialogExt;
     use webview2_com::{
         BytesReceivedChangedEventHandler, DownloadStartingEventHandler, StateChangedEventHandler,
         Microsoft::Web::WebView2::Win32::*,
@@ -66,7 +65,6 @@ pub fn watch_downloads(page: &Webview) -> tauri::Result<()> {
 
     let downloads = page.state::<Downloads>().inner().clone();
     let app = page.app_handle().clone();
-    let parent = page.window();
     page.with_webview(move |platform| unsafe {
         let Ok(core) = platform.controller().CoreWebView2() else { return; };
         let Ok(core) = core.cast::<ICoreWebView2_4>() else { return; };
@@ -74,13 +72,20 @@ pub fn watch_downloads(page: &Webview) -> tauri::Result<()> {
             let Some(args) = args else { return Ok(()); };
             let operation = args.DownloadOperation()?;
 
-            // WebView2 still performs the transfer and all engine safety checks.
-            // The only customization is requiring a destination from a native dialog.
+            // Save straight to the Downloads folder with a unique name, like a normal
+            // browser download. No dialog, and an existing file is never overwritten.
             let mut path = Default::default();
             let _ = args.ResultFilePath(&mut path);
-            let default_path = std::path::PathBuf::from(webview2_com::take_pwstr(path));
-            let name = filename(&default_path.to_string_lossy())
-                .unwrap_or_else(|| "Download".into());
+            let name = safe_download_name(&webview2_com::take_pwstr(path));
+            if let Some(target) = downloads_dir(&app).as_deref().and_then(|dir| unique_file(dir, &name)) {
+                if let Some(target) = target.to_str() {
+                    let owned = webview2_com::CoTaskMemPWSTR::from(target);
+                    if args.SetResultFilePath(*owned.as_ref().as_pcwstr()).is_ok() {
+                        let _ = args.SetHandled(true);
+                    }
+                }
+            }
+
             let (received, total) = counters(&operation);
             let id = match downloads.0.lock() {
                 Ok(mut log) => log.start(name.clone(), received, total),
@@ -126,85 +131,58 @@ pub fn watch_downloads(page: &Webview) -> tauri::Result<()> {
             }));
             let _ = operation.add_BytesReceivedChanged(&progress, &mut 0);
             let _ = operation.add_StateChanged(&state_changed, &mut 0);
-
-            // Keep at most one dialog pending so a page cannot pile up overlapping prompts.
-            if PENDING_SAVE.with(|pending| pending.borrow().is_some()) {
-                args.SetCancel(true)?;
-                return Ok(());
-            }
-            let deferral = match args.GetDeferral() {
-                Ok(deferral) => deferral,
-                Err(_) => {
-                    args.SetCancel(true)?;
-                    return Ok(());
-                }
-            };
-            PENDING_SAVE.with(|pending| {
-                *pending.borrow_mut() = Some(PendingSave { id, args, deferral });
-            });
-
-            let mut dialog = app.dialog().file()
-                .set_parent(&parent)
-                .set_title("Save download as")
-                .set_file_name(name);
-            if let Some(directory) = default_path.parent().filter(|path| path.is_absolute() && path.is_dir()) {
-                dialog = dialog.set_directory(directory);
-            }
-            let dispatch = app.clone();
-            dialog.save_file(move |selection| {
-                let selected = selection.and_then(|file| file.into_path().ok());
-                // COM arguments and the deferral never leave their apartment.
-                let _ = dispatch.run_on_main_thread(move || finish_save(id, selected));
-            });
             Ok(())
         }));
         let _ = core.add_DownloadStarting(&starting, &mut 0);
     })
 }
 
+/// The user's Downloads folder, creating it if a fresh profile is missing it.
 #[cfg(windows)]
-struct PendingSave {
-    id: u64,
-    args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
-    deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+fn downloads_dir(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    let dir = app.path().download_dir().ok()
+        .or_else(|| std::env::var_os("USERPROFILE")
+            .map(|home| std::path::PathBuf::from(home).join("Downloads")))?;
+    std::fs::create_dir_all(&dir).ok()?;
+    dir.is_dir().then_some(dir)
 }
 
+/// Picks `name`, then `name (1)`, `name (2)`, and so on, without touching a file.
 #[cfg(windows)]
-thread_local! {
-    static PENDING_SAVE: std::cell::RefCell<Option<PendingSave>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(windows)]
-fn fresh_local_file(path: &std::path::Path) -> bool {
-    use std::{io::ErrorKind, path::{Component, Prefix}};
-    path.is_absolute()
-        && matches!(path.components().next(), Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-        && path.file_name().and_then(|name| name.to_str())
-            .is_some_and(|name| !name.contains(':'))
-        && path.parent().is_some_and(|dir| dir.is_dir())
-        && matches!(std::fs::symlink_metadata(path), Err(err) if err.kind() == ErrorKind::NotFound)
-}
-
-#[cfg(windows)]
-fn finish_save(id: u64, selected: Option<std::path::PathBuf>) {
-    let pending = PENDING_SAVE.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.as_ref().is_some_and(|pending| pending.id == id) { slot.take() } else { None }
-    });
-    let Some(PendingSave { args, deferral, .. }) = pending else { return; };
-    unsafe {
-        let accepted = selected.as_deref()
-            .filter(|path| fresh_local_file(path))
-            .and_then(|path| path.to_str())
-            .is_some_and(|path| {
-                let owned = webview2_com::CoTaskMemPWSTR::from(path);
-                args.SetResultFilePath(*owned.as_ref().as_pcwstr()).is_ok()
-                    && args.SetHandled(true).is_ok()
-            });
-        if !accepted { let _ = args.SetCancel(true); }
-        let _ = deferral.Complete();
+fn unique_file(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    let name = safe_download_name(name);
+    let stem = std::path::Path::new(&name).file_stem()?.to_string_lossy().into_owned();
+    let extension = std::path::Path::new(&name).extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy()))
+        .unwrap_or_default();
+    for index in 0..10_000u32 {
+        let candidate = if index == 0 {
+            dir.join(&name)
+        } else {
+            dir.join(format!("{stem} ({index}){extension}"))
+        };
+        if !candidate.exists() {
+            return Some(candidate);
+        }
     }
+    None
+}
+
+#[cfg(windows)]
+fn safe_download_name(name: &str) -> String {
+    let base = filename(name).unwrap_or_default();
+    let trimmed = base.trim_end_matches(['.', ' ']);
+    let clean: String = if trimmed.is_empty() { "download".to_owned() } else { trimmed.to_owned() };
+    let clean: String = clean.chars().take(180).collect();
+    let stem = std::path::Path::new(&clean).file_stem()
+        .and_then(|stem| stem.to_str()).unwrap_or_default().to_ascii_uppercase();
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&stem.as_str()) { format!("_{clean}") } else { clean }
 }
 
 #[cfg(windows)]
@@ -250,5 +228,22 @@ mod tests {
         assert_eq!(log.items.len(), MAX_RECENT);
         assert!(log.items.iter().any(|entry| entry.id == active_id));
         assert_eq!(log.items.front().unwrap().name, format!("{}.txt", MAX_RECENT - 1));
+    }
+    #[test]
+    fn names_avoid_reserved_devices_and_trailing_space() {
+        assert_eq!(safe_download_name("CON"), "_CON");
+        assert_eq!(safe_download_name("report.txt. "), "report.txt");
+        assert_eq!(safe_download_name(""), "download");
+    }
+    #[test]
+    fn repeated_names_get_browser_style_suffixes() {
+        let dir = std::env::temp_dir().join(format!("drift-downloads-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("report.txt"), b"x").unwrap();
+        assert_eq!(unique_file(&dir, "report.txt").unwrap().file_name().unwrap(), "report (1).txt");
+        std::fs::write(dir.join("report (1).txt"), b"x").unwrap();
+        assert_eq!(unique_file(&dir, "report.txt").unwrap().file_name().unwrap(), "report (2).txt");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

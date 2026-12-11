@@ -220,8 +220,8 @@
     background: #1d1f22;
     color: #eff0f2;
     box-shadow: 0 3px 14px #0004;
-    transition: width 190ms ease, border-radius 190ms ease;
-    animation: arrive 160ms ease-out;
+    transition: width var(--drift-panel,210ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)), border-radius var(--drift-panel,210ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1));
+    animation: arrive 160ms var(--drift-ease-out,cubic-bezier(.2,.8,.2,1));
   }
   .player.expanded, .player.card { width: min(294px, calc(100% - 104px)); border-radius: 18px; }
   .player.card { inset: auto 14px 14px auto; translate: none; width: min(258px, calc(100% - 28px)); }
@@ -250,13 +250,13 @@
   .track strong, .track small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .track strong { font-size: 12px; font-weight: 650; }
   .track small { color: #b9bec5; font-size: 11px; }
-  .chevron { flex: 0 0 16px; color: #b9bec5; transition: transform 190ms ease; }
+  .chevron { flex: 0 0 16px; color: #b9bec5; transition: transform var(--drift-panel,210ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)); }
   .expanded .chevron { transform: rotate(180deg); }
-  .details { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 190ms ease, opacity 120ms ease; }
+  .details { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--drift-panel,210ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)), opacity var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)); }
   .details.visible { grid-template-rows: 1fr; opacity: 1; }
   .detail-inner { min-height: 0; overflow: clip; display: grid; }
   .transport { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 3px 0 8px; }
-  .transport button { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 0; background: transparent; color: inherit; }
+  .transport button { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 0; background: transparent; color: inherit; transition: background-color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)), scale var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)); }
   .transport .primary { background: #373b42; }
   .transport button:focus-visible, .transport button:hover:not(:disabled) { background: #4b5058; }
   button:active:not(:disabled) { scale: .96; }

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Drift Extension Test",
+  "version": "1.0.0",
+  "description": "Shows a small badge on every page to confirm that a Chrome extension is running in Drift.",
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

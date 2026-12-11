@@ -4,7 +4,9 @@ use tauri::{AppHandle, Manager, LogicalPosition, LogicalSize, Position, Rect, Si
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use url::Url;
 mod bookmarks;
+mod cookies;
 mod downloads;
+mod extensions;
 mod shortcut_metadata;
 mod page_tools;
 mod glyph;
@@ -41,6 +43,31 @@ fn restore_page(page: &Webview) {
         #[cfg(windows)]
         let _ = page_clip(page, radius, clip);
     }
+}
+
+/// Tauri's page-load Started event fires near completion, so also listen to
+/// WebView2's NavigationStarting/Completed for a loading indicator that
+/// covers the whole pending request.
+#[cfg(windows)]
+fn watch_loading(page: &Webview, tab_id: u32) -> tauri::Result<()> {
+    use webview2_com::{NavigationCompletedEventHandler, NavigationStartingEventHandler};
+    let app = page.app_handle().clone();
+    let label = tab_label(tab_id);
+    page.with_webview(move |platform| unsafe {
+        let Ok(core) = platform.controller().CoreWebView2() else { return; };
+        let start_app = app.clone();
+        let start_label = label.clone();
+        let started = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+            announce_loading(&start_app, &start_label, true);
+            Ok(())
+        }));
+        let _ = core.add_NavigationStarting(&started, &mut 0);
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            announce_loading(&app, &label, false);
+            Ok(())
+        }));
+        let _ = core.add_NavigationCompleted(&completed, &mut 0);
+    })
 }
 
 #[cfg(windows)]
@@ -277,6 +304,13 @@ fn companion_page(app:&AppHandle)->Option<Webview>{
     app.get_webview(&label)
 }
 
+fn announce_loading(app:&AppHandle,label:&str,loading:bool){
+    let Some(tab_id)=label.strip_prefix("untrusted-page-").and_then(|s|s.parse::<u32>().ok()) else { return; };
+    let Some(chrome)=app.get_webview("main") else { return; };
+    let payload=serde_json::json!({"tabId":tab_id,"loading":loading}).to_string();
+    let _=chrome.eval(format!("window.dispatchEvent(new CustomEvent('drift-page-loading',{{detail:{payload}}}))"));
+}
+
 fn announce_open(app:&AppHandle,url:&Url){
     let app=app.clone();
     let target=url.to_string();
@@ -304,13 +338,32 @@ async fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,muted:bool
     let data=app.path().app_local_data_dir().map_err(err)?.join("browsing-profile");
     let chrome=app.get_window("main").ok_or("Drift's window was closed.")?;
     let new_window_app=app.clone();
+    let store_app=app.clone();
+    // Only the store page may ask Drift to install an extension.
+    let last_host=std::sync::Arc::new(Mutex::new(url.host_str().unwrap_or_default().to_ascii_lowercase()));
+    let nav_host=last_host.clone();
     // Mute a restored webview before loading a site that could autoplay.
     let initial_url=if muted {Url::parse("about:blank").expect("valid blank URL")} else {url.clone()};
     let settings=WebviewBuilder::new(label,WebviewUrl::External(initial_url))
         .data_directory(data)
+        .browser_extensions_enabled(true)
         .initialization_script(glyph::WEB_INIT)
+        .initialization_script(page_tools::VOLUME_INIT)
+        .initialization_script(page_tools::CONTEXT_MENU_INIT)
+        .initialization_script(extensions::STORE_BRIDGE)
         .disable_drag_drop_handler()
-        .on_navigation(web_url)
+        .on_navigation(move |target| {
+            if let Some(id) = extensions::store_install_target(&target) {
+                let trusted = nav_host.lock().ok().is_some_and(|host| extensions::store_host(&host));
+                if trusted { extensions::install_from_store(store_app.clone(), id); }
+                return false;
+            }
+            if !web_url(target) { return false; }
+            if let Ok(mut host) = nav_host.lock() {
+                *host = target.host_str().unwrap_or_default().to_ascii_lowercase();
+            }
+            true
+        })
         .on_new_window(move |target,_| {
             if web_url(&target){announce_open(&new_window_app,&target);}
             NewWindowResponse::Deny
@@ -322,7 +375,9 @@ async fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,muted:bool
         });
     #[cfg(windows)]
     let settings = settings.on_page_load(|page, load| {
-        if load.event() != tauri::webview::PageLoadEvent::Finished {
+        let loading = matches!(load.event(), tauri::webview::PageLoadEvent::Started);
+        announce_loading(page.app_handle(), page.label(), loading);
+        if loading {
             return;
         }
         let app = page.app_handle();
@@ -332,10 +387,12 @@ async fn create_or_show(app:&AppHandle,id:u32,addr:&str,navigate:bool,muted:bool
             !geometry.fullscreen && geometry.normal.is_some_and(|(_, _, clip)| clip.is_some())
         });
         page_tools::set_menu_blur(&page, blurred);
+        page_tools::reapply_volume(&app, &page);
     });
-    let page=chrome.add_child(settings,b.position,b.size).map_err(err)?;
+    let page=extensions::with_creation_lock(app,||chrome.add_child(settings,b.position,b.size)).map_err(err)?;
+    page_tools::disable_default_context_menus(&page);
     #[cfg(windows)]
-    { favicons::watch(&page); watch_fullscreen(&page).map_err(err)?; watch_shortcuts(&page,id).map_err(err)?; downloads::watch_downloads(&page).map_err(err)?; page_clip(&page,viewport_radius,clip).map_err(err)?; }
+    { favicons::watch(&page); watch_loading(&page,id).map_err(err)?; watch_fullscreen(&page).map_err(err)?; watch_shortcuts(&page,id).map_err(err)?; downloads::watch_downloads(&page).map_err(err)?; page_clip(&page,viewport_radius,clip).map_err(err)?; }
     if muted {
         if let Err(error)=page_tools::set_muted(page.clone(),true).await {
             let _=page.close();
@@ -397,6 +454,7 @@ async fn page_drop(caller:Webview,app:AppHandle,tab_id:u32)->Result<(),String>{
         page.close().map_err(err)?;
     }
     if let Ok(mut titles)=app.state::<PageTitle>().0.lock(){titles.remove(&label);}
+    if let Ok(mut volumes)=app.state::<page_tools::TabVolumes>().0.lock(){volumes.remove(&label);}
     #[cfg(windows)]
     app.state::<favicons::PageIcons>().remove(&label);
     Ok(())
@@ -507,6 +565,14 @@ async fn page_capture(caller:Webview,app:AppHandle)->Result<tauri::ipc::Response
 
 
 #[tauri::command]
+async fn page_print(caller:Webview,app:AppHandle)->Result<(),String>{
+    caller_ok(&caller)?;
+    let page=active_page(&app).ok_or("Open a website before printing.")?;
+    if !page.url().ok().is_some_and(|url|web_url(&url)) { return Err("This page cannot be printed.".into()); }
+    page_tools::print(page).await
+}
+
+#[tauri::command]
 async fn page_zoom(caller:Webview,app:AppHandle,change:i8)->Result<u32,String>{
     caller_ok(&caller)?;
     if !(-1..=1).contains(&change) { return Err("Invalid zoom change.".into()); }
@@ -529,8 +595,33 @@ fn main(){
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.manage(favicons::PageIcons::default());
-    builder.manage(PageTitle::default()).manage(PageGeometry::default()).manage(ActivePage::default()).manage(CompanionPage::default()).manage(downloads::Downloads::default()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,page_set_muted,import_bookmarks,drift_update_info,downloads::downloads_list,glyph::glyph_now_playing,glyph::glyph_control])
+    builder.manage(PageTitle::default()).manage(PageGeometry::default()).manage(ActivePage::default()).manage(CompanionPage::default()).manage(downloads::Downloads::default()).manage(extensions::ExtensionHost::default()).manage(extensions::ExtensionPages::default()).manage(page_tools::TabVolumes::default()).manage(cookies::PendingCookieImport::default()).plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_updater::Builder::new().build())
+        .on_window_event(|window,event|{
+            if window.label()=="main" { extensions::handle_window_event(window.app_handle(),window,event); }
+        })
+        .setup(|app|{
+            // Drift draws its own styled context menus everywhere.
+            if let Some(main)=app.get_webview("main"){page_tools::disable_default_context_menus(&main);}
+            // Test hook (like DRIFT_TEST_IPC): load an unpacked extension folder at
+            // startup so automated tests need no native folder picker.
+            #[cfg(windows)]
+            if let Ok(folder)=std::env::var("DRIFT_TEST_EXTENSION") {
+                let app=app.handle().clone();
+                let path=std::path::PathBuf::from(folder);
+                tauri::async_runtime::spawn_blocking(move || {
+                    // Let Drift finish creating its own webviews first.
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    tauri::async_runtime::block_on(async move {
+                        for _ in 0..40 {
+                            if extensions::install_folder(&app,&path).await.is_ok() { break; }
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                        }
+                    });
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,page_set_muted,page_print,page_tools::page_set_volume,page_tools::page_volume_state,import_bookmarks,drift_update_info,downloads::downloads_list,glyph::glyph_now_playing,glyph::glyph_control,extensions::extensions_list,extensions::extensions_install,extensions::extensions_install_webstore,extensions::extensions_remove,extensions::extensions_set_enabled,extensions::extensions_open_page,extensions::extensions_close_page,cookies::cookie_import_file,cookies::cookie_import_paste,cookies::cookie_import_confirm,cookies::cookie_import_cancel,cookies::cookie_backup])
         .run(tauri::generate_context!()).expect("Drift could not start");
 }
 #[cfg(test)]
