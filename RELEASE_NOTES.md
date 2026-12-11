@@ -1,3 +1,13 @@
+# Drift 0.1.20
+
+- A crashed tab now shows a “This tab crashed” page with Reload, without affecting your other tabs or the browser.
+- Tabs can be pinned, duplicated, dragged to reorder, searched, and closed in bulk (close others / close to the right) from the tab menu. Tabs that are playing audio show a speaker indicator, and inactive tabs can sleep automatically after a configurable time (Settings → Browsing).
+- Find in page (Ctrl+F) with match count, next/previous, and Esc to close. Zoom is now remembered per site.
+- The address bar shows a lock for secure (HTTPS) pages and a warning for plain HTTP.
+- Links that open other apps (mailto:, spotify:, zoommtg:, steam: and similar) now ask “Open … to continue?” with Open, Cancel, and “Always allow this site” (manageable in Settings → Browsing). Dangerous protocols are blocked silently, and script-only attempts don't trigger prompts.
+- Certificate problems now show Drift's own warning page instead of a blank error, with Go back / Visit anyway.
+- Drift can be made the default browser (Settings → Browsing), links from other apps open in the already-running window, and your session now keeps a backup copy so a damaged session file doesn't lose your tabs.
+
 # Drift 0.1.19
 
 - uBlock Origin Lite is now built in. Drift ships with it and installs it into your browsing profile on first run, so content blocking works out of the box.

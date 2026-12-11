@@ -156,6 +156,148 @@ pub async fn page_volume_state(
 }
 
 #[cfg(windows)]
+pub fn watch_find_counts(page: &tauri::Webview, tab_id: u32) {
+    use tauri::Manager;
+    use webview2_com::{FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler};
+    use windows_core::Interface;
+    let app = page.app_handle().clone();
+    let _ = page.with_webview(move |platform| unsafe {
+        let Ok(core) = platform.controller().CoreWebView2() else { return; };
+        let Ok(find) = core.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_28>().and_then(|c| c.Find()) else { return; };
+        let notify = {
+            let app = app.clone();
+            move |sender: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Find>| {
+                let Some(sender) = sender else { return; };
+                let (mut current, mut total) = (0i32, 0i32);
+                let _ = sender.ActiveMatchIndex(&mut current);
+                let _ = sender.MatchCount(&mut total);
+                if let Some(chrome) = app.get_webview("main") {
+                    let payload = serde_json::json!({
+                        "tabId": tab_id,
+                        "current": if total > 0 { current + 1 } else { 0 },
+                        "total": total.max(0),
+                    }).to_string();
+                    let _ = chrome.eval(format!("window.dispatchEvent(new CustomEvent('drift-page-find',{{detail:{payload}}}))"));
+                }
+            }
+        };
+        let notify_count = {
+            let notify = notify.clone();
+            FindMatchCountChangedEventHandler::create(Box::new(move |sender, _| { notify(sender); Ok(()) }))
+        };
+        let _ = find.add_MatchCountChanged(&notify_count, &mut 0);
+        let notify_index = FindActiveMatchIndexChangedEventHandler::create(Box::new(move |sender, _| { notify(sender); Ok(()) }));
+        let _ = find.add_ActiveMatchIndexChanged(&notify_index, &mut 0);
+    });
+}
+
+#[tauri::command]
+pub async fn page_find(caller: tauri::Webview, app: tauri::AppHandle, tab_id: u32, text: String, action: String) -> Result<(), String> {
+    use tauri::Manager;
+    crate::caller_ok(&caller)?;
+    if !matches!(action.as_str(), "start" | "next" | "previous" | "stop") {
+        return Err("Invalid find action.".into());
+    }
+    if text.chars().count() > 512 {
+        return Err("That find text is too long.".into());
+    }
+    #[cfg(windows)]
+    {
+        let page = app.get_webview(&super::tab_label(tab_id))
+            .ok_or_else(|| "The page is no longer available.".to_owned())?;
+        use std::{sync::mpsc, time::Duration};
+        let (tx, rx) = mpsc::channel();
+        page.with_webview(move |platform| {
+            let result = unsafe {
+                use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Environment15, ICoreWebView2_28, ICoreWebView2_2};
+                use windows_core::{HSTRING, Interface};
+                let work = || -> windows_core::Result<()> {
+                    let core = platform.controller().CoreWebView2()?;
+                    let find = core.cast::<ICoreWebView2_28>()?.Find()?;
+                    match action.as_str() {
+                        "stop" => find.Stop(),
+                        "next" => find.FindNext(),
+                        "previous" => find.FindPrevious(),
+                        _ => {
+                            if text.trim().is_empty() {
+                                return find.Stop();
+                            }
+                            let environment = core.cast::<ICoreWebView2_2>()?.Environment()?;
+                            let options = environment.cast::<ICoreWebView2Environment15>()?.CreateFindOptions()?;
+                            options.SetFindTerm(&HSTRING::from(text.as_str()))?;
+                            options.SetIsCaseSensitive(false)?;
+                            options.SetShouldHighlightAllMatches(true)?;
+                            let handler = webview2_com::FindStartCompletedHandler::create(Box::new(move |_| Ok(())));
+                            find.Start(&options, &handler)
+                        }
+                    }
+                };
+                work()
+            }.map_err(|_| "Find is unavailable on this page.".to_owned());
+            let _ = tx.send(result);
+        }).map_err(|_| "The page is no longer available.".to_owned())?;
+        return tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(2)))
+            .await
+            .map_err(|_| "Find did not finish.".to_owned())?
+            .map_err(|_| "Find did not finish.".to_owned())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, tab_id, text, action);
+        Err("Find in page is available in the Windows app.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn page_is_playing(caller: tauri::Webview, app: tauri::AppHandle, tab_id: u32) -> Result<bool, String> {
+    use tauri::Manager;
+    crate::caller_ok(&caller)?;
+    let Some(page) = app.get_webview(&super::tab_label(tab_id)) else { return Ok(false); };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let sent = page.eval_with_callback(
+        "[...document.querySelectorAll('audio,video')].some(m=>!m.paused&&!m.ended&&!m.muted&&m.volume>0)".to_owned(),
+        move |value| { let _ = tx.try_send(value); },
+    );
+    if sent.is_err() {
+        return Ok(false);
+    }
+    let value = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(2)).ok())
+        .await
+        .ok()
+        .flatten();
+    Ok(matches!(value.as_deref(), Some("true")))
+}
+
+#[tauri::command]
+pub async fn page_set_zoom(caller: tauri::Webview, app: tauri::AppHandle, tab_id: u32, percent: u32) -> Result<(), String> {
+    use tauri::Manager;
+    crate::caller_ok(&caller)?;
+    if !(25..=500).contains(&percent) {
+        return Err("Zoom must be between 25% and 500%.".into());
+    }
+    let Some(page) = app.get_webview(&super::tab_label(tab_id)) else { return Ok(()); };
+    #[cfg(windows)]
+    {
+        use std::{sync::mpsc, time::Duration};
+        let (tx, rx) = mpsc::channel();
+        page.with_webview(move |platform| {
+            let result = unsafe { platform.controller().SetZoomFactor(f64::from(percent) / 100.0) }
+                .map_err(|_| "Could not change page zoom.".to_owned());
+            let _ = tx.send(result);
+        }).map_err(|_| "The page is no longer available.".to_owned())?;
+        return tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(2)))
+            .await
+            .map_err(|_| "Could not change page zoom.")?
+            .map_err(|_| "Could not change page zoom.")?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = page;
+        Err("Page zoom is available on Windows.".into())
+    }
+}
+
+#[cfg(windows)]
 pub fn set_menu_blur(page: &tauri::Webview, enabled: bool) {
     let _ = page.eval(format!("{}({enabled})", include_str!("page_menu_blur.js")));
 }

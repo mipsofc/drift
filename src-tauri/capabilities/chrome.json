@@ -27,6 +27,7 @@
     "allow-import-bookmarks","allow-drift-update-info","allow-downloads-list",
     "allow-extensions-list","allow-extensions-install","allow-extensions-install-webstore","allow-extensions-remove","allow-extensions-set-enabled","allow-extensions-open-page","allow-extensions-close-page",
     "allow-cookie-import-file","allow-cookie-import-paste","allow-cookie-import-confirm","allow-cookie-import-cancel","allow-cookie-backup",
+    "allow-page-find","allow-page-is-playing","allow-ext-proto-list","allow-ext-proto-forget","allow-ext-proto-open","allow-ext-proto-remember-open","allow-ext-proto-cancel","allow-set-default-browser","allow-is-default-browser","allow-open-default-apps-settings","allow-page-cert-proceed","allow-page-set-zoom",
     "updater:allow-check","updater:allow-download-and-install","core:resources:allow-close"
   ]
 }

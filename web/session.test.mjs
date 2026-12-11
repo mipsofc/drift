@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {SESSION_KEY,MAX_CLOSED,blankSession,nextTabId,parseSession,readSession,writeSession,rememberClosed,reopenTab} from './session.ts';
+import {SESSION_KEY,SESSION_BACKUP_KEY,MAX_CLOSED,blankSession,nextTabId,parseSession,readSession,writeSession,rememberClosed,reopenTab} from './session.ts';
 const tab=(id,url='https://example.test/'+id,title='Tab '+id)=>({id,url,title});
 const mock=()=>{const map=new Map();return {getItem:key=>map.get(key)??null,setItem:(key,value)=>map.set(key,value)};};
 
@@ -48,6 +48,27 @@ test('keeps a valid per-tab volume and drops invalid or default levels',()=>{
  assert(writeSession(storage,tabs,1,[]));
  const restored=readSession(storage);
  assert.deepEqual(restored.tabs.map(t=>[t.id,t.volume]),[[1,250],[2,undefined],[3,undefined],[4,undefined],[5,0],[6,undefined]]);
+});
+
+test('falls back to the backup session when the main copy is corrupt',()=>{
+ const storage=mock();
+ assert(writeSession(storage,[tab(1)],1,[]));
+ assert(writeSession(storage,[tab(1),tab(2)],2,[]));
+ assert.ok(storage.getItem(SESSION_BACKUP_KEY));
+ storage.setItem(SESSION_KEY,'{corrupt');
+ const restored=readSession(storage);
+ assert.deepEqual(restored.tabs,[tab(1)]);
+ assert.equal(restored.current,1);
+});
+
+test('keeps pinned state only for loaded tabs',()=>{
+ const storage=mock();
+ const tabs=[{...tab(1),pinned:true},{...tab(2),pinned:true},{...tab(3,'',),pinned:true}];
+ assert(writeSession(storage,tabs,1,[]));
+ const restored=readSession(storage);
+ // tab() helper defaults a url for ids 1/2; pinned survives only there:
+ assert.equal(restored.tabs[0].pinned,true);
+ assert.equal(restored.tabs[1].pinned,true);
 });
 
 test('keeps a sleeping website and URL in session state, but reopening wakes it',()=>{

@@ -74,6 +74,31 @@ type CookieResult={imported:number;skipped:number;failed:number};
 let cookieImportPassword='', cookiePasteOpen=false, cookiePasteText='';
 let cookiePreview:CookiePreview|null=null;
 let cookieBusy='', cookieNotice='', cookieNoticeError=false;
+let browsingLoaded=false, defaultBrowser:boolean|null=null, defaultBusy=false;
+let extChoices:{scheme:string;origin:string}[]=[];
+async function loadBrowsingExtras(){
+  if(!native)return;
+  try{defaultBrowser=await invoke<boolean>('is_default_browser');}catch{defaultBrowser=false;}
+  try{extChoices=await invoke<{scheme:string;origin:string}[]>('ext_proto_list');}catch{extChoices=[];}
+}
+async function setDefaultBrowser(){
+  if(!native||defaultBusy)return;
+  defaultBusy=true;
+  try{
+    const note=await invoke<string>('set_default_browser');
+    setCookieNotice(note);
+    defaultBrowser=await invoke<boolean>('is_default_browser').catch(()=>defaultBrowser);
+  }catch(error){setCookieNotice(extensionMessage(error),true);}
+  finally{defaultBusy=false;}
+}
+async function openDefaultAppsSettings(){
+  if(!native)return;
+  try{await invoke('open_default_apps_settings');}catch(error){setCookieNotice(extensionMessage(error),true);}
+}
+async function forgetExtChoice(choice:{scheme:string;origin:string}){
+  try{extChoices=await invoke<{scheme:string;origin:string}[]>('ext_proto_forget',{scheme:choice.scheme,origin:choice.origin});}
+  catch(error){setCookieNotice(extensionMessage(error),true);}
+}
 let backupPassword='', backupConfirmPassword='';
 
 function setCookieNotice(text:string,error=false){cookieNotice=text;cookieNoticeError=error;}
@@ -280,6 +305,7 @@ function menuKeydown(event:KeyboardEvent,extension:ExtensionInfo){
 }
 
 $: if(section==='Extensions'&&native&&extensionsState==='idle')void loadExtensions();
+$: if(section==='Browsing'&&native&&!browsingLoaded){browsingLoaded=true;void loadBrowsingExtras();}
 $: if(section!=='History'){confirmClear=false;historyQuery='';}
 let lastNavSection='';
 $: if(section!==lastNavSection){
@@ -308,6 +334,7 @@ export let reduceMotion=false;
 export let linkTarget:'tab'|'same'='tab';
 export let rememberHistory=true;
 export let searchSuggestions=true;
+export let sleepMinutes=0;
 export let extensionTabs:ExtensionTabInfo[]=[];
 export let theme:'off'|'christmas'='off';
 export let importPins:()=>void;
@@ -525,6 +552,28 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
           <span><strong>Remember browsing history</strong><small>Store visits and searches for the History section.</small></span>
           {@render choices('Remember browsing history', {on:'On', off:'Off'}, rememberHistory?'on':'off', (key)=>rememberHistory=key==='on')}
         </div>
+        <div class="setting-line search-setting">
+          <span><strong>Sleep inactive tabs</strong><small>Unload tabs you haven't used for this long. Pinned, playing, and downloading tabs stay awake.</small></span>
+          {@render choices('Sleep inactive tabs', {off:'Never','5':'5 min','15':'15 min','30':'30 min','60':'1 hour'}, sleepMinutes?String(sleepMinutes):'off', (key)=>sleepMinutes=key==='off'?0:Number(key))}
+        </div>
+        <div class="setting-line search-setting">
+          <span><strong>Default browser</strong><small>{defaultBrowser===null?'Checking…':defaultBrowser?'Drift is the default browser.':'Drift is not the default browser.'} Windows may ask you to confirm in Settings.</small></span>
+          <span class="cookie-actions" style="margin:0">
+            <button type="button" class="secondary" disabled={!native||defaultBusy} on:click={setDefaultBrowser}>{defaultBusy?'Working…':'Make default'}</button>
+            <button type="button" class="secondary" disabled={!native} on:click={openDefaultAppsSettings}>Windows Settings</button>
+          </span>
+        </div>
+        {#if extChoices.length}
+        <div class="setting-line search-setting">
+          <span><strong>External apps always allowed</strong><small>Sites allowed to open other apps without asking first.</small></span>
+        </div>
+        {#each extChoices as choice (choice.scheme+'|'+choice.origin)}
+        <div class="setting-line">
+          <span>{choice.scheme} · {choice.origin}</span>
+          <button type="button" class="secondary" on:click={()=>forgetExtChoice(choice)}>Forget</button>
+        </div>
+        {/each}
+        {/if}
       </div>
     {:else if section==='Extensions'}
       <p class="extensions-lead">Popups and options pages open in a small window. Drift gives them a snapshot of your tabs from when they were opened, so <code>chrome.tabs.query</code>, <code>chrome.tabs.get</code> and <code>chrome.tabs.getCurrent</code> report your pages instead of the popup itself; tab changes after a popup opens aren't reflected until it is reopened.</p>

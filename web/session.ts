@@ -1,4 +1,4 @@
-export type SessionTab = {id:number;url:string;title:string;sleeping?:true;muted?:true;volume?:number};
+export type SessionTab = {id:number;url:string;title:string;sleeping?:true;muted?:true;volume?:number;pinned?:true};
 export type ClosedTab = {tab:SessionTab;index:number};
 export type BrowserSession = {tabs:SessionTab[];current:number;closed:ClosedTab[];next:number};
 export type SessionStorage = Pick<Storage,'getItem'|'setItem'>;
@@ -39,6 +39,7 @@ function clean(value:unknown):SessionTab|null {
   return {id,url,title:title||'New tab',
     ...(url&&o.sleeping===true?{sleeping:true as const}:{}),
     ...(url&&o.muted===true?{muted:true as const}:{}),
+    ...(url&&o.pinned===true?{pinned:true as const}:{}),
     ...(url&&volume!==undefined?{volume}:{})};
 }
 export function nextTabId(tabs:SessionTab[], candidate=1):number {
@@ -48,15 +49,18 @@ export function nextTabId(tabs:SessionTab[], candidate=1):number {
   return next;
 }
 export function parseSession(raw:string|null):BrowserSession {
-  if(!raw||raw.length>10_000_000)return blankSession();
+  return parseValue(raw) ?? blankSession();
+}
+function parseValue(raw:string|null):BrowserSession|null {
+  if(!raw||raw.length>10_000_000)return null;
   try {
-    const data=row(JSON.parse(raw));if(!data||data.version!==1)return blankSession();
+    const data=row(JSON.parse(raw));if(!data||data.version!==1)return null;
     const tabs:SessionTab[]=[], seen=new Set<number>();
     for(const item of (Array.isArray(data.tabs)?data.tabs:[]).slice(0,MAX_TABS)){
       const tab=clean(item);
       if(tab&&!seen.has(tab.id)){tabs.push(tab);seen.add(tab.id);}
     }
-    if(!tabs.length)return blankSession();
+    if(!tabs.length)return null;
     const current=number(data.current,1,MAX_ID);
     const closed:ClosedTab[]=[];
     for(const item of (Array.isArray(data.closed)?data.closed:[]).slice(-MAX_CLOSED)){
@@ -65,16 +69,23 @@ export function parseSession(raw:string|null):BrowserSession {
     }
     const max=Math.max(...tabs.map(t=>t.id));
     return {tabs,current:current!==null&&seen.has(current)?current:tabs[0].id,closed,next:nextTabId(tabs,max===MAX_ID?1:max+1)};
-  } catch {return blankSession();}
+  } catch {return null;}
 }
+export const SESSION_BACKUP_KEY = 'drift-session-backup-v1';
 export function readSession(storage:SessionStorage):BrowserSession {
-  try{return parseSession(storage.getItem(SESSION_KEY));}catch{return blankSession();}
+  try{
+    return parseValue(storage.getItem(SESSION_KEY))
+      ?? parseValue(storage.getItem(SESSION_BACKUP_KEY))
+      ?? blankSession();
+  }catch{return blankSession();}
 }
 export function writeSession(storage:SessionStorage,tabs:SessionTab[],current:number,closed:ClosedTab[]):boolean {
   try {
     const selected=tabs.find(t=>t.id===current);
     const take=tabs.slice(0,MAX_TABS);
     if(selected&&!take.includes(selected))take[MAX_TABS-1]=selected;
+    const previous=storage.getItem(SESSION_KEY);
+    if(previous)storage.setItem(SESSION_BACKUP_KEY,previous);
     storage.setItem(SESSION_KEY,JSON.stringify({
       version:1,current,tabs:take.map(clean).filter(Boolean),
       closed:closed.slice(-MAX_CLOSED).flatMap(item=>{const tab=clean(item.tab);return tab?[{tab,index:Math.min(MAX_TABS,Math.max(0,item.index))}]:[]})
