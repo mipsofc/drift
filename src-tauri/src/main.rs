@@ -533,6 +533,71 @@ async fn shortcut_metadata(caller: Webview, address: String) -> Result<shortcut_
     Ok(shortcut_metadata::fetch(url).await)
 }
 
+fn suggestion_url(engine: &str, query: &str) -> Option<Url> {
+    // The engines' suggestion endpoints are unofficial; each returns a JSON
+    // array whose second element lists the suggestions.
+    let (base, param) = match engine {
+        "duckduckgo" => ("https://duckduckgo.com/ac/?type=list", "q"),
+        "bing" => ("https://api.bing.com/osjson.aspx", "query"),
+        _ => ("https://suggestqueries.google.com/complete/search?client=firefox", "q"),
+    };
+    let mut url = Url::parse(base).ok()?;
+    url.query_pairs_mut().append_pair(param, query);
+    Some(url)
+}
+
+fn parse_suggestions(body: &str) -> Vec<String> {
+    // Tolerate JSONP wrappers by parsing the outermost array.
+    let (Some(start), Some(end)) = (body.find('['), body.rfind(']')) else { return Vec::new(); };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body[start..=end]) else { return Vec::new(); };
+    value.as_array()
+        .and_then(|items| items.get(1))
+        .and_then(|suggestions| suggestions.as_array())
+        .map(|items| items.iter()
+            .filter_map(|item| item.as_str())
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+            .take(10)
+            .map(|item| item.chars().take(200).collect())
+            .collect())
+        .unwrap_or_default()
+}
+
+fn suggestions_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+            .build()
+            .ok()
+    }).as_ref()
+}
+
+#[tauri::command]
+async fn search_suggestions(caller: Webview, engine: String, query: String) -> Result<Vec<String>, String> {
+    caller_ok(&caller)?;
+    let query = query.trim();
+    if query.is_empty() || query.len() > 300 { return Ok(Vec::new()); }
+    let url = suggestion_url(&engine, query).ok_or("Suggestions are unavailable.")?;
+    let client = suggestions_client().ok_or("Suggestions are unavailable.")?;
+    let mut response = client.get(url).send().await
+        .map_err(|_| "Suggestions are unavailable.".to_string())?
+        .error_for_status()
+        .map_err(|_| "Suggestions are unavailable.".to_string())?;
+    let mut bytes = Vec::new();
+    while bytes.len() < 64 * 1024 {
+        match response.chunk().await {
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk[..chunk.len().min(64 * 1024 - bytes.len())]),
+            _ => break,
+        }
+    }
+    Ok(parse_suggestions(&String::from_utf8_lossy(&bytes)))
+}
+
 #[tauri::command]
 async fn import_bookmarks(caller:Webview,app:AppHandle)->Result<Vec<bookmarks::Bookmark>,String>{
     caller_ok(&caller)?;
@@ -621,7 +686,7 @@ fn main(){
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,page_capture,page_zoom,page_set_muted,page_print,page_tools::page_set_volume,page_tools::page_volume_state,import_bookmarks,drift_update_info,downloads::downloads_list,glyph::glyph_now_playing,glyph::glyph_control,extensions::extensions_list,extensions::extensions_install,extensions::extensions_install_webstore,extensions::extensions_remove,extensions::extensions_set_enabled,extensions::extensions_open_page,extensions::extensions_close_page,cookies::cookie_import_file,cookies::cookie_import_paste,cookies::cookie_import_confirm,cookies::cookie_import_cancel,cookies::cookie_backup])
+        .invoke_handler(tauri::generate_handler![page_show,page_hide,page_drop,page_rect,page_back,page_forward,page_reload,page_state,shortcut_metadata,search_suggestions,page_capture,page_zoom,page_set_muted,page_print,page_tools::page_set_volume,page_tools::page_volume_state,import_bookmarks,drift_update_info,downloads::downloads_list,glyph::glyph_now_playing,glyph::glyph_control,extensions::extensions_list,extensions::extensions_install,extensions::extensions_install_webstore,extensions::extensions_remove,extensions::extensions_set_enabled,extensions::extensions_open_page,extensions::extensions_close_page,cookies::cookie_import_file,cookies::cookie_import_paste,cookies::cookie_import_confirm,cookies::cookie_import_cancel,cookies::cookie_backup])
         .run(tauri::generate_context!()).expect("Drift could not start");
 }
 #[cfg(test)]
@@ -631,6 +696,17 @@ mod tests {
         assert_eq!(destination("example.org").unwrap().host_str(),Some("example.org"));
         assert_eq!(destination("cats & dogs").unwrap().query_pairs().next().unwrap().1,"cats & dogs");
         assert_eq!(destination("cats & dogs").unwrap().host_str(),Some("www.google.com"));
+    }
+    #[test] fn suggestion_parsing(){
+        assert_eq!(parse_suggestions(r#"["git",["github","git actions"]]"#),vec!["github","git actions"]);
+        assert_eq!(parse_suggestions(r#"cb(["git",["git status"]])"#),vec!["git status"]);
+        assert!(parse_suggestions("not json").is_empty());
+        let google=suggestion_url("google","git hub").unwrap();
+        assert_eq!(google.host_str(),Some("suggestqueries.google.com"));
+        assert_eq!(google.query_pairs().find(|(k,_)|k=="q").map(|(_,v)|v.into_owned()),Some("git hub".into()));
+        assert_eq!(suggestion_url("bing","x").unwrap().host_str(),Some("api.bing.com"));
+        assert_eq!(suggestion_url("duckduckgo","x").unwrap().host_str(),Some("duckduckgo.com"));
+        assert_eq!(suggestion_url("unknown","x").unwrap().host_str(),Some("suggestqueries.google.com"));
     }
     #[test] fn blocked_pages(){
         for u in ["file:///C:/Windows/system.ini","javascript:alert(1)","http://tauri.localhost","https://ipc.localhost","https://asset.localhost","http://127.0.0.1:1420","https://user:pass@example.com","https://ipc.localhost."] {

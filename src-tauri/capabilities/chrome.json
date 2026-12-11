@@ -18,7 +18,7 @@
     "allow-page-forward",
     "allow-page-reload",
     "allow-page-state",
-    "allow-shortcut-metadata",
+    "allow-shortcut-metadata","allow-search-suggestions",
     "allow-page-capture","allow-page-zoom",
     "allow-page-set-muted",
     "allow-page-print",

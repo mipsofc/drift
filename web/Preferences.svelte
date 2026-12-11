@@ -3,7 +3,9 @@ import {tick,onDestroy} from 'svelte';
 import {invoke} from '@tauri-apps/api/core';
 import About from './About.svelte';
 import christmasPreview from './christmas-2026.png';
-import type {HistoryEntry} from './history';
+import SiteIcon from './SiteIcon.svelte';
+import {siteKey} from './page-cache';
+import {filterHistoryEntries,groupHistoryEntries,type HistoryEntry} from './history';
 
 type ExtensionInfo={id:string;name:string;enabled:boolean;description?:string;icon?:string|null;builtIn?:boolean;popup?:string|null;optionsPage?:string|null};
 type ExtensionPageResult={kind:string;id:string;page:string;url:string;open:boolean};
@@ -23,16 +25,19 @@ onDestroy(()=>clearTimeout(menuCloseTimer));
 
 export let historyEntries:HistoryEntry[]=[];
 export let clearHistory:()=>boolean;
+export let deleteHistoryEntry:(url:string)=>void;
 export let openHistoryEntry:(url:string)=>void;
+export let pageIcons=new Map<string,string>();
 let confirmClear=false;
+let historyQuery='';
 let clearButton:HTMLButtonElement;
 let cancelButton:HTMLButtonElement;
 let emptyMessage:HTMLParagraphElement;
+let historySearchInput:HTMLInputElement;
 let avatarInput:HTMLInputElement;
 let bannerInput:HTMLInputElement;
 let avatarEdit:HTMLButtonElement;
 let bannerEdit:HTMLButtonElement;
-const visitDate=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const visitTime=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 
 function setClearConfirmation(show:boolean){
@@ -43,8 +48,17 @@ function setClearConfirmation(show:boolean){
 function eraseHistory(){
   if(!clearHistory())return;
   confirmClear=false;
+  historyQuery='';
   void tick().then(()=>emptyMessage?.focus());
 }
+
+function eraseHistoryEntry(url:string){
+  deleteHistoryEntry(url);
+  void tick().then(()=> (historySearchInput?.isConnected?historySearchInput:emptyMessage)?.focus());
+}
+
+$: filteredHistoryEntries=filterHistoryEntries(historyEntries,historyQuery);
+$: historyGroups=groupHistoryEntries(filteredHistoryEntries);
 
 function historyHost(url:string){
   return new URL(url).hostname.replace(/^www\./,'');
@@ -265,7 +279,7 @@ function menuKeydown(event:KeyboardEvent,extension:ExtensionInfo){
 }
 
 $: if(section==='Extensions'&&native&&extensionsState==='idle')void loadExtensions();
-$: if(section!=='History')confirmClear=false;
+$: if(section!=='History'){confirmClear=false;historyQuery='';}
 let lastNavSection='';
 $: if(section!==lastNavSection){
   const arrived=section;lastNavSection=section;
@@ -276,6 +290,7 @@ export let section='Appearance';
 export let layout:'side'|'top'='side';
 export let background='wallpaper';
 export let blurBackground=false;
+export let backgroundTint=true;
 export let showNewTabGreeting=true;
 export let glyphLayout:'off'|'island'|'card'='island';
 export let wallpaper='';
@@ -291,6 +306,7 @@ export let closeButtons:'hover'|'always'='hover';
 export let reduceMotion=false;
 export let linkTarget:'tab'|'same'='tab';
 export let rememberHistory=true;
+export let searchSuggestions=true;
 export let theme:'off'|'christmas'='off';
 export let importPins:()=>void;
 export let dismiss:()=>void;
@@ -420,6 +436,10 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
         <div class="setting-line wallpaper-blur">
           <span>Blur wallpaper</span>
           {@render choices('Blur wallpaper', {off:'Off', on:'On'}, blurBackground?'on':'off', value=>blurBackground=value==='on')}
+        </div>
+        <div class="setting-line">
+          <span><strong>Tint browser to background</strong><small>Colours the toolbar and tabs from your background's main colour.</small></span>
+          {@render choices('Tint browser to background', {off:'Off', on:'On'}, backgroundTint?'on':'off', value=>backgroundTint=value==='on')}
         </div>
         <div class="setting-line">
           <span>New tab greeting</span>
@@ -584,35 +604,45 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
       </section>
     {:else if section==='History'}
       {#if historyEntries.length}
-        {#if confirmClear}
-          <div class="history-clear">
-            <div>
-              <strong>Clear browsing history?</strong>
-              <p>This removes all saved visits and searches from this list.</p>
-            </div>
-            <div class="history-actions">
+        <div class="history-toolbar">
+          <label class="history-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+            <input type="text" bind:value={historyQuery} bind:this={historySearchInput} placeholder="Search history" aria-label="Search history" autocomplete="off" spellcheck="false" />
+            {#if historyQuery}<button type="button" class="history-search-clear" aria-label="Clear search" title="Clear search" on:click={()=>historyQuery=''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>{/if}
+          </label>
+          {#if confirmClear}
+            <span class="history-clear-confirm">
+              <strong>Clear all history?</strong>
               <button type="button" class="secondary" bind:this={cancelButton} on:click={()=>setClearConfirmation(false)}>Cancel</button>
               <button type="button" class="secondary clear-confirm" on:click={eraseHistory}>Clear history</button>
-            </div>
-          </div>
-        {:else}
-          <div class="history-toolbar">
-            <span>{historyEntries.length} {historyEntries.length===1?'entry':'entries'}</span>
+            </span>
+          {:else}
             <button type="button" class="secondary" bind:this={clearButton} on:click={()=>setClearConfirmation(true)}>Clear history</button>
-          </div>
-        {/if}
-        <ul class="history-list" aria-label="Browsing history">
-          {#each historyEntries as entry (entry.url)}
-            <li>
-              <button type="button" class="history-entry" title={entry.url} on:click={()=>openHistoryEntry(entry.url)}>
-                <span class="history-detail"><strong>{entry.title}</strong><small>{historyHost(entry.url)}</small></span>
-                <span class="history-date"><time datetime={new Date(entry.visitedAt).toISOString()}>{visitDate.format(entry.visitedAt)}<small>{visitTime.format(entry.visitedAt)}</small></time></span>
-              </button>
-            </li>
+          {/if}
+        </div>
+        {#if filteredHistoryEntries.length}
+          {#each historyGroups as group (group.key)}
+            <section class="history-group" aria-label={group.label}>
+              <h2 class="history-group-heading">{group.label}</h2>
+              <ul class="history-list" aria-label="Browsing history">
+                {#each group.entries as entry (entry.url)}
+                  <li class="history-row">
+                    <button type="button" class="history-entry" title={entry.url} aria-label={`Open ${entry.title}`} on:click={()=>openHistoryEntry(entry.url)}>
+                      <span class="history-icon" aria-hidden="true"><SiteIcon url={entry.url} icon={pageIcons.get(siteKey(entry.url))} lookup/></span>
+                      <span class="history-detail"><strong>{entry.title}</strong><span class="history-host">{historyHost(entry.url)}</span></span>
+                      <time class="history-time" datetime={new Date(entry.visitedAt).toISOString()}>{visitTime.format(entry.visitedAt)}</time>
+                    </button>
+                    <button type="button" class="history-remove" title="Remove from history" aria-label={`Remove ${entry.title} from history`} on:click={()=>eraseHistoryEntry(entry.url)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+                  </li>
+                {/each}
+              </ul>
+            </section>
           {/each}
-        </ul>
+        {:else}
+          <p class="history-empty">No matching results</p>
+        {/if}
       {:else}
-        <p class="history-empty" tabindex="-1" bind:this={emptyMessage}><strong>No browsing history yet</strong><span>Sites and searches you open in Drift will appear here.</span></p>
+        <p class="history-empty" tabindex="-1" bind:this={emptyMessage}><strong>No history yet</strong><span>Sites and searches you open in Drift will appear here.</span></p>
       {/if}
     {:else if section==='About'}
       <About />
@@ -621,6 +651,10 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
         <div class="setting-line search-setting">
           <span><strong>Default search engine</strong><small>Used in the address bar and on new tabs.</small></span>
           {@render choices('Default search engine', {google:'Google', duckduckgo:'DuckDuckGo', bing:'Bing'}, engine, (key)=>engine=key)}
+        </div>
+        <div class="setting-line search-setting">
+          <span><strong>Search suggestions</strong><small>Asks {engine === 'duckduckgo' ? 'DuckDuckGo' : engine === 'bing' ? 'Bing' : 'Google'} for suggestions as you type. Your history and shortcuts still match locally when this is off.</small></span>
+          {@render choices('Search suggestions', {on:'On', off:'Off'}, searchSuggestions?'on':'off', (key)=>searchSuggestions=key==='on')}
         </div>
       </div>
     {:else}
@@ -887,12 +921,13 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
 .extensions-retry {margin-top:16px}
 .extensions-heading {margin:16px 0 4px;color:var(--settings-muted);font-size:12px;font-weight:600;letter-spacing:.035em}
 .extensions-list {list-style:none;margin:0;padding:0}
-.extensions-list li+li {border-top:1px solid var(--settings-divider)}
 /* Rows bleed 8px past the text edge so the hover fill extends without shifting
-   the icon or text away from the install row's left and right edges. */
+   the icon or text away from the install row's left and right edges. No border,
+   outline or shadow on the row itself: the only line that ever touched it was
+   the li+li divider, whose rounded caps read as a box around each extension. */
 .extension-row {
   display:flex;align-items:center;gap:8px;min-height:56px;margin-inline:-8px;padding:8px;
-  border-radius:8px;
+  border:0;border-radius:8px;outline:none;box-shadow:none;
 }
 .extension-row:hover {background:var(--settings-selected)}
 .extension-icon {
@@ -930,8 +965,11 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
 }
 .extension-overflow:hover,.extension-overflow[aria-expanded=true] {background:var(--settings-hover);color:var(--settings-ink)}
 .extension-overflow svg {width:18px;height:18px;fill:currentColor}
+/* The row's entrance animation traps the menu's z-index inside the row, so
+   the next row's switch painted over the open menu. Lift the open row. */
+.extension-row:has(.extension-menu) {position:relative;z-index:5}
 .extension-menu {
-  position:absolute;top:calc(100% + 4px);right:0;z-index:3;display:grid;gap:2px;min-width:144px;
+  position:absolute;top:calc(100% + 4px);right:0;z-index:30;display:grid;gap:2px;min-width:144px;
   padding:4px;border:1px solid var(--settings-divider);border-radius:8px;background:#202328;
 }
 .extension-menu button {
@@ -943,8 +981,8 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
 /* Opening the menu auto-focuses its first item; keep that on the quiet hover
    fill instead of the light --settings-focus box used for other buttons. */
 .extension-menu button:focus-visible {background:var(--settings-hover);color:var(--settings-ink)}
-.pref-nav button,.option,.segments button,.secondary,.history-entry,.extensions-add,.extension-overflow,.file-button,.cookie-fallback,.extension-row{transition:background-color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)),color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)),filter var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1))}
-.extension-row,.history-entry{animation:pref-item-in 160ms var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)) both}
+.pref-nav button,.option,.segments button,.secondary,.history-remove,.extensions-add,.extension-overflow,.file-button,.cookie-fallback,.extension-row,.history-row{transition:background-color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)),color var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)),filter var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)),opacity var(--drift-hover,130ms) var(--drift-ease-out,cubic-bezier(.2,.8,.2,1))}
+.extension-row,.history-row{animation:pref-item-in 160ms var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)) both}
 .extension-menu{animation:pref-menu-in 140ms var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)) both;transform-origin:top right}
 .extension-menu.menu-exit{animation:pref-menu-out var(--drift-exit,150ms) var(--drift-ease-in,cubic-bezier(.5,0,.8,.35)) both;pointer-events:none}
 .pref-page{animation:pref-page-in 160ms var(--drift-ease-out,cubic-bezier(.2,.8,.2,1)) both}
@@ -1021,27 +1059,69 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
   .profile-edit,.profile-media .image-reset {opacity:1}
   .profile-media .image-reset {pointer-events:auto}
 }
-.history-toolbar,.history-actions,.history-clear {display:flex;align-items:center;gap:8px}
-.history-toolbar {justify-content:space-between;padding:6px 0 8px;color:var(--settings-muted)}
-.history-clear {flex-wrap:wrap;justify-content:space-between;padding:12px;margin:8px 0;background:#2c2525;border-radius:7px}
-.history-clear p {margin:4px 0 0;color:var(--settings-muted);font-size:12px}
+.history-toolbar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 2px}
+.history-search {position:relative;display:flex;align-items:center;flex:1;min-width:160px}
+.history-search>svg {
+  position:absolute;left:9px;width:15px;height:15px;color:var(--settings-muted);pointer-events:none;
+  fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;
+}
+.history-search input {
+  flex:1;min-width:0;height:32px;padding:0 30px 0 31px;border:0;border-radius:var(--radius-control,8px);
+  background:var(--settings-selected);color:var(--settings-ink);font:inherit;font-size:12px;
+}
+.history-search input::placeholder {color:var(--settings-muted)}
+.history-search-clear {
+  position:absolute;right:4px;display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;
+  border-radius:6px;background:transparent;color:var(--settings-muted);cursor:pointer;
+}
+.history-search-clear:hover {background:var(--settings-hover);color:var(--settings-ink)}
+.history-search-clear svg {width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.history-clear-confirm {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.history-clear-confirm strong {font-size:12px;font-weight:600}
 .clear-confirm {background:#724340}
 .clear-confirm:hover {background:#88534e}
+.history-group {margin-top:18px}
+.history-group:first-of-type {margin-top:10px}
+.history-group-heading {margin:0 0 4px;color:var(--settings-muted);font-size:12px;font-weight:600;letter-spacing:.035em}
 .history-list {list-style:none;margin:0;padding:0}
-.history-list li+li {border-top:1px solid var(--settings-divider)}
-.history-entry {
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  width:100%;min-height:45px;padding:5px 9px;border:0;border-radius:6px;
-  background:transparent;text-align:left;
+/* Rows bleed 8px past the text edge, like extension rows, so the hover fill
+   extends without shifting the icon or time away from the edges above. */
+.history-row {
+  position:relative;display:flex;align-items:center;min-height:44px;margin-inline:-8px;padding-inline:8px;
+  border-radius:8px;
 }
-.history-entry:hover:not(:focus-visible) {background:var(--settings-selected)}
-.history-detail {display:grid;min-width:0;gap:2px}
-.history-detail strong,.history-detail small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.history-detail small,.history-date,.history-empty span {color:var(--settings-muted);font-size:12px}
-.history-entry:focus-visible :is(small,.history-date) {color:inherit}
-.history-date {text-align:right;flex:none}
-.history-date small {display:block;font-size:11px}
-.history-empty {display:grid;gap:4px;border-radius:8px;background:#242527;padding:14px;margin:6px 0;outline:none}
+.history-row:hover {background:var(--settings-selected)}
+.history-entry {
+  display:flex;align-items:center;gap:10px;flex:1;min-width:0;height:44px;padding:0 2px 0 0;border:0;
+  background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;
+}
+.history-icon {
+  display:grid;place-items:center;flex:none;width:26px;height:26px;overflow:hidden;
+  border-radius:6px;background:#24272c;color:#e3e6ea;font-size:11px;font-weight:600;
+}
+.history-detail {display:flex;align-items:baseline;gap:8px;flex:1;min-width:0}
+.history-detail strong,.history-host {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.history-detail strong {flex:0 1 auto;min-width:0;font-size:13px;font-weight:600}
+.history-host {flex:0 1 auto;min-width:0;color:var(--settings-muted);font-size:12px}
+.history-time {flex:none;color:var(--settings-muted);font-size:12px;font-variant-numeric:tabular-nums}
+.history-entry:focus-visible :is(.history-host,.history-time) {color:inherit}
+.history-remove {
+  flex:none;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;
+  background:transparent;color:var(--settings-muted);cursor:pointer;opacity:0;pointer-events:none;
+}
+.history-row:hover .history-remove,.history-row:focus-within .history-remove,.history-remove:focus-visible {
+  opacity:1;pointer-events:auto;
+}
+.history-remove:hover:not(:focus-visible) {background:var(--settings-hover);color:var(--settings-ink)}
+.history-remove svg {width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+@media (hover:none) {
+  .history-remove {opacity:1;pointer-events:auto}
+}
+.history-empty {
+  display:grid;gap:4px;border-radius:8px;background:#242527;padding:14px;margin:14px 0 6px;outline:none;
+  color:var(--settings-muted);font-size:12px;line-height:1.4;
+}
+.history-empty strong {color:var(--settings-ink);font-size:13px}
 .history-empty:focus-visible {background:#414244}
 @container (max-width:460px) {
   .preferences {grid-template-columns:38px minmax(0,1fr)}

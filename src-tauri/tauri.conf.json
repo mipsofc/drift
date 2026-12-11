@@ -1,6 +1,6 @@
 {
   "productName": "Drift",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "identifier": "com.mips.drift",
   "build": {
     "beforeDevCommand": "npm run dev",

@@ -67,7 +67,7 @@
   header img { flex: none; object-fit: contain; }
   .version { margin: 0 0 2px; color: #aaafb6; font-size: 12px; font-weight: 600; }
   h1 { margin: 0; font-size: 28px; font-weight: 660; line-height: 1.12; letter-spacing: -.035em; }
-  .notes { min-height: 0; margin: 0 24px; overflow: auto; overscroll-behavior: contain; background: #17191b; border-radius: var(--radius-control, 8px); }
+  .notes { min-height: 0; margin: 0 24px; overflow: auto; overscroll-behavior: contain; border: 0; background: transparent; border-radius: var(--radius-control, 8px); }
   ul { margin: 0; padding: 0 16px 0 32px; }
   li { padding: 12px 0; }
   li + li { border-top: 1px solid #2b2e32; }

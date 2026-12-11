@@ -7,7 +7,8 @@ import Preferences from './Preferences.svelte';
 import Downloads from './Downloads.svelte';
 import QrScanner from './QrScanner.svelte';
 import {cleanPageLink,scanLink} from './page-tools.mjs';
-import {addVisit,historyKey,readHistory,searchTerm,type HistoryEntry} from './history';
+import {addVisit,canonicalHistoryUrl,historyKey,readHistory,removeHistoryEntry,renameVisit,searchTerm,updateHistoryTitle,type HistoryEntry} from './history';
+import {highlightParts,localMatches,mergeSuggestions,remoteAllowed} from './suggestions.mjs';
 import SiteIcon from './SiteIcon.svelte';
 import NewTabGreeting from './NewTabGreeting.svelte';
 import GlyphPlayer from './GlyphPlayer.svelte';
@@ -17,7 +18,10 @@ import ReleaseNotesDialog from './ReleaseNotes.svelte';
 import {notesForLaunch,previewRelease,type ReleaseNotes} from './release-notes';
 import {cacheFavicon,cachePageTitle,loadPageCache,pageKey,siteKey} from './page-cache';
 import appIcon from './drift-icon.png';
+import tabIcon from './drift-tab-icon.png';
 import christmasBackground from './christmas-2026.png';
+import courtyardBackground from './courtyard.png';
+import {dominantFromPixels,tintPalette} from './tint.mjs';
 import {readSession,writeSession,rememberClosed,reopenTab,nextTabId,type ClosedTab,type SessionTab as Tab} from './session';
 type Pin={url:string;title:string;folder?:string[];icon?:string;defaultIcon?:string};
 type PinMetadata={title:string;icon:string};
@@ -26,6 +30,10 @@ type Theme='off'|'christmas';
 const native=typeof window!=='undefined'&&'__TAURI_INTERNALS__' in window;
 const releaseNotesPreview=import.meta.env.DEV&&!native&&new URLSearchParams(window.location.search).get('release-notes')==='preview';
 const canMute=native&&/Win|Linux/i.test(navigator.platform);
+// Drift has no private-window mode yet; suggestions must stay off if one is
+// ever launched in private context (the ?private marker mirrors the preview
+// flags above).
+const privateWindow=new URLSearchParams(window.location.search).has('private');
 const chromeWindow=native?getCurrentWindow():null;
 let maximized=false;
 function refreshCaption(){if(chromeWindow)void chromeWindow.isMaximized().then(value=>{maximized=value;}).catch(()=>{});}
@@ -40,8 +48,28 @@ async function captionAction(action:'minimize'|'maximize'|'close'){
 let tabs:Tab[]=[{id:1,url:'',title:'New tab'}], current=1, next=2; let closed:ClosedTab[]=[];
 let layout:Layout='side', pins:Pin[]=[], address='', query='', panel='welcome', ready=false;
 let releaseNotes:ReleaseNotes|null=null;
-let settingsSection='Appearance', background='wallpaper', blurBackground=false, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, addressOpen=false, hydrated=false;
+let settingsSection='Appearance', background='wallpaper', blurBackground=false, backgroundTint=true, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, searchSuggestions=true, addressOpen=false, hydrated=false;
 let theme:Theme='off';
+let bgTint:ReturnType<typeof tintPalette>=null, tintSeq=0, tintFor='', tintStyle:string|undefined=undefined;
+$: effectiveBackground=!backgroundTint?'':theme==='christmas'?christmasBackground:background==='custom'&&wallpaper?wallpaper:background==='plain'?'':courtyardBackground;
+$: if(hydrated)void updateTint(effectiveBackground);
+$: tintStyle=backgroundTint&&bgTint?Object.entries(bgTint).map(([name,value])=>`--${name}:${value}`).join(';'):undefined;
+async function updateTint(source:string){
+  if(!source){++tintSeq;tintFor='';bgTint=null;return;}
+  if(source===tintFor)return;
+  tintFor=source;
+  const seq=++tintSeq;
+  try{
+    const image=new Image();
+    await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;image.src=source;});
+    if(seq!==tintSeq)return;
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=64;
+    const context=canvas.getContext('2d',{willReadFrequently:true});
+    if(!context){bgTint=null;return;}
+    context.drawImage(image,0,0,64,64);
+    bgTint=tintPalette(dominantFromPixels(context.getImageData(0,0,64,64).data));
+  }catch{if(seq===tintSeq)bgTint=null;}
+}
 let showNewTabGreeting=true;
 let glyphLayout:'off'|'island'|'card'='island';
 let message='', busy=false, surface:HTMLElement, settingsSheet:HTMLElement, field:HTMLInputElement, pinTitle='',pinUrl='',pinIcon='';
@@ -52,7 +80,64 @@ let pinSaving=false;
 let pinFormVersion=0;
 let historyEntries:HistoryEntry[]=[];
 let historyRevision=0;
+let historyNavigation=new Map<number,string>();
 let pageIcons=new Map<string,string>(), pageTitles=new Map<string,string>();
+type SuggestWhich='home'|'address';
+type SuggestItem={kind:'local'|'search';text:string;url?:string;icon?:string};
+let suggestState:Record<SuggestWhich,{items:SuggestItem[];open:boolean;index:number}>={home:{items:[],open:false,index:-1},address:{items:[],open:false,index:-1}};
+let suggestTimers:Record<SuggestWhich,ReturnType<typeof setTimeout>|undefined>={home:undefined,address:undefined};
+let suggestSeq:Record<SuggestWhich,number>={home:0,address:0};
+let homeSuggestEl:HTMLElement|undefined, addressSuggestEl:HTMLElement|undefined;
+function setSuggest(which:SuggestWhich,patch:Partial<{items:SuggestItem[];open:boolean;index:number}>){
+  suggestState={...suggestState,[which]:{...suggestState[which],...patch}};
+  if(which==='address')updateGeometry();
+}
+function closeSuggest(which:SuggestWhich){
+  ++suggestSeq[which];clearTimeout(suggestTimers[which]);
+  if(suggestState[which].open||suggestState[which].items.length)setSuggest(which,{items:[],open:false,index:-1});
+}
+function closeAllSuggest(){closeSuggest('home');closeSuggest('address');}
+function scheduleSuggestions(which:SuggestWhich,typed?:string){
+  const text=typed??(which==='home'?query:address);
+  const seq=++suggestSeq[which];clearTimeout(suggestTimers[which]);
+  const local=localMatches(text,historyEntries,pins,3) as SuggestItem[];
+  if(!text.trim()){setSuggest(which,{items:[],open:false,index:-1});return;}
+  setSuggest(which,{items:local,open:local.length>0,index:-1});
+  if(!native||!remoteAllowed(text,searchSuggestions,privateWindow))return;
+  suggestTimers[which]=setTimeout(async()=>{
+    if(seq!==suggestSeq[which])return;
+    try{
+      const remote=await invoke<string[]>('search_suggestions',{engine,query:text.trim()});
+      if(seq!==suggestSeq[which])return;
+      const items=mergeSuggestions(text,local,remote,8) as SuggestItem[];
+      setSuggest(which,{items,open:items.length>0,index:-1});
+    }catch{/* offline or failed: local matches already shown */}
+  },150);
+}
+function openSuggestion(item:SuggestItem){closeAllSuggest();go(item.kind==='local'?(item.url??item.text):item.text);}
+function fillSuggestion(which:SuggestWhich,item:SuggestItem){
+  const value=item.kind==='local'?(item.url??item.text):item.text;
+  if(which==='home')query=value;else address=value;
+  setSuggest(which,{index:-1});
+  scheduleSuggestions(which);
+}
+function suggestKeys(which:SuggestWhich,e:KeyboardEvent){
+  const st=suggestState[which];
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+    if(!st.open){if(st.items.length){e.preventDefault();setSuggest(which,{open:true,index:e.key==='ArrowDown'?0:st.items.length-1});}return;}
+    e.preventDefault();
+    let index=st.index+(e.key==='ArrowDown'?1:-1);
+    if(index>st.items.length-1)index=-1;
+    if(index<-1)index=st.items.length-1;
+    setSuggest(which,{index});
+  }else if(e.key==='Enter'){
+    if(st.open&&st.index>=0&&st.items[st.index]){e.preventDefault();openSuggestion(st.items[st.index]);}
+  }else if(e.key==='Escape'){
+    if(st.open){e.preventDefault();e.stopPropagation();closeSuggest(which);}
+  }else if(e.key==='Tab'){
+    if(st.open&&st.index>=0&&st.items[st.index]){e.preventDefault();fillSuggestion(which,st.items[st.index]);}
+  }
+}
 let knownFavicon:number|undefined;
 let revealedPin='';
 let pinHoverTimer:ReturnType<typeof setTimeout>;
@@ -70,7 +155,17 @@ $: schedulePinLookup(panel,pinAddress);
 $: inlineAddressMode=toolbar==='minimal'&&density==='compact';
 $: inlineAddress=inlineAddressMode&&addressOpen;
 $: floatingAddress=toolbar==='minimal'&&addressOpen&&!inlineAddressMode;
-$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,showNewTabGreeting,glyphLayout,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory,theme});
+$: if(layout==='top'&&current&&tabsEl){
+  const id=current, el=tabsEl;
+  void tick().then(()=>{
+    if(!el.isConnected||current!==id)return;
+    const tabEl=el.querySelector<HTMLElement>(`[data-tab="${id}"]`);if(!tabEl)return;
+    const rect=tabEl.getBoundingClientRect(), view=el.getBoundingClientRect();
+    if(rect.left<view.left)el.scrollLeft-=view.left-rect.left+8;
+    else if(rect.right>view.right)el.scrollLeft+=rect.right-view.right+8;
+  });
+}
+$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,backgroundTint,showNewTabGreeting,glyphLayout,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory,searchSuggestions,theme});
 $: if(hydrated) saveSession(tabs,current,closed);
 function saveSession(snapshot:Tab[],selected:number,recent:ClosedTab[]){try{writeSession(localStorage,snapshot,selected,recent);}catch{}}
 function flushSession(){if(hydrated)saveSession(tabs,current,closed);}
@@ -82,6 +177,7 @@ onMount(()=>{
  try{const raw=localStorage.getItem('drift-settings-v1');if(raw){const s=JSON.parse(raw);layout=s.layout==='top'?'top':'side';pins=Array.isArray(s.pins)?s.pins.filter((p:Pin)=>typeof p.title==='string'&&valid(p.url)):[];ready=s.setup===true;panel=ready?'':'welcome';
    if(['wallpaper','custom','plain'].includes(s.background)) background=s.background;
    blurBackground=s.blurBackground===true;
+   backgroundTint=s.backgroundTint!==false;
    showNewTabGreeting=s.showNewTabGreeting!==false;
    glyphLayout=s.glyphLayout==='off'||s.glyphLayout==='card'?s.glyphLayout:'island';
    wallpaper=typeof s.wallpaper==='string'&&s.wallpaper.startsWith('data:image/')?s.wallpaper:'';
@@ -97,6 +193,7 @@ onMount(()=>{
    reduceMotion=s.reduceMotion===true;
    linkTarget=s.linkTarget==='same'?'same':'tab';
    rememberHistory=s.rememberHistory!==false;
+   searchSuggestions=s.searchSuggestions!==false;
    theme=s.theme==='christmas'?'christmas':'off';
  }}catch{}
  try{
@@ -123,9 +220,22 @@ onMount(()=>{
      }
      if(s.title)pageTitles=cachePageTitle(pageTitles,s.url,s.title);
      if(revision===historyRevision){
-       if(s.url!==a.url)recordVisit(s.url,s.title);
-       else if(s.title&&s.title!==a.title&&!searchTerm(s.url)&&historyEntries.some(entry=>entry.url===s.url)){
-         saveHistory(historyEntries.map(entry=>entry.url===s.url?{...entry,title:s.title}:entry));
+       const pendingVisit=historyNavigation.get(a.id);
+       if(pendingVisit){
+         if(canonicalHistoryUrl(s.url)===pendingVisit){
+           historyNavigation.delete(a.id);
+           if(s.title&&!searchTerm(s.url)){const updated=updateHistoryTitle(historyEntries,s.url,s.title);if(updated!==historyEntries)saveHistory(updated);}
+         }else{
+           // Redirect before the requested page was confirmed: update the
+           // entry recorded for this navigation instead of adding another.
+           const renamed=renameVisit(historyEntries,pendingVisit,{url:s.url,title:searchTerm(s.url)||s.title,visitedAt:Date.now()});
+           if(renamed!==historyEntries)saveHistory(renamed);
+           historyNavigation.set(a.id,canonicalHistoryUrl(s.url));
+         }
+       }else if(s.url!==a.url)recordVisit(s.url,s.title);
+       else if(s.title&&s.title!==a.title&&!searchTerm(s.url)){
+         const updated=updateHistoryTitle(historyEntries,s.url,s.title);
+         if(updated!==historyEntries)saveHistory(updated);
        }
      }
      if(s.url!==a.url||s.title&&s.title!==a.title){replaceTab(a.id,{url:s.url,title:s.title||pageTitles.get(pageKey(s.url))||host(s.url)});if(document.activeElement!==field)address=s.url;}
@@ -168,7 +278,7 @@ let loadingTabs=new Set<number>();
 let tabMenuClosing=false, chromeMenuClosing=false, sheetClosing:string|null=null;
 let tabMenuCloseTimer:ReturnType<typeof setTimeout>, chromeMenuCloseTimer:ReturnType<typeof setTimeout>, sheetCloseTimer:ReturnType<typeof setTimeout>;
 let downloadEntries:DownloadEntry[]=[], downloadTimer:ReturnType<typeof setInterval>|undefined, geometryFrame=0;
-let downloadsSheet:HTMLElement, tabMenu:HTMLElement;
+let downloadsSheet:HTMLElement, tabMenu:HTMLElement, tabsEl:HTMLElement|undefined;
 let downloadPosition={x:0,y:0};
 function placeDownloads(){
  const button=document.querySelector('.downloads-button'), r=button?.getBoundingClientRect();
@@ -184,7 +294,7 @@ function bounds(id=current){
  if(!surface)return null;
  const r=surface.getBoundingClientRect();
  const viewportRadius=parseFloat(getComputedStyle(surface).borderTopLeftRadius)||0;
- const overlay=panel==='settings'||sheetClosing==='settings'?settingsSheet:panel==='downloads'||sheetClosing==='downloads'?downloadsSheet:spotMenu?tabMenu:chromeMenu?chromeMenuEl:null;
+ const overlay=panel==='settings'||sheetClosing==='settings'?settingsSheet:panel==='downloads'||sheetClosing==='downloads'?downloadsSheet:spotMenu?tabMenu:chromeMenu?chromeMenuEl:suggestState.address.open&&addressSuggestEl?addressSuggestEl:suggestState.home.open&&homeSuggestEl?homeSuggestEl:null;
  const s=overlay?.getBoundingClientRect(),radius=overlay?parseFloat(getComputedStyle(overlay).borderTopLeftRadius)||0:0;
  function slot(side:number):ViewRect {
    const cut=split?Math.round(r.width*splitRatio):r.width, gap=split?8:0;
@@ -216,10 +326,21 @@ function showTabMenu(e:MouseEvent|KeyboardEvent,tab:Tab){
  closeChromeMenu(true);
  volumeDraft=null;volumeStatus=null;void probeVolume(tab.id);
  void tick().then(()=>{
-   if(spotMenu!==menu||!tabMenu)return;
-   spotMenu={...menu,y:Math.max(8,Math.min(menu.y,window.innerHeight-tabMenu.offsetHeight-8))};
+   if(!spotMenu||spotMenu.id!==menu.id||!tabMenu)return;
+   spotMenu={...spotMenu,x:Math.min(spotMenu.x,Math.max(8,window.innerWidth-tabMenu.offsetWidth-8)),y:Math.min(spotMenu.y,Math.max(8,window.innerHeight-tabMenu.offsetHeight-8))};
    focusOverlay(tabMenu);updateGeometry();
  });
+}
+function fitTabMenu(node:HTMLElement){
+  const clamp=()=>{
+    if(!spotMenu||tabMenuClosing)return;
+    const x=Math.min(spotMenu.x,Math.max(8,window.innerWidth-node.offsetWidth-8));
+    const y=Math.min(spotMenu.y,Math.max(8,window.innerHeight-node.offsetHeight-8));
+    if(x!==spotMenu.x||y!==spotMenu.y){spotMenu={...spotMenu,x,y};void tick().then(updateGeometry);}
+  };
+  const resize=new ResizeObserver(clamp);resize.observe(node);
+  window.addEventListener('resize',clamp);
+  return{destroy:()=>{resize.disconnect();window.removeEventListener('resize',clamp);}};
 }
 function applySplit(id:number){
  if(split?.includes(id)){clearSplit();sync(active.url);return;}
@@ -494,6 +615,7 @@ function closeTab(id:number){
  const i=tabs.findIndex(t=>t.id===id);if(i<0)return;
  const before=new Map([...document.querySelectorAll('.tab[data-tab]')].map(el=>[el.getAttribute('data-tab'),el.getBoundingClientRect()]));
  if(loadingTabs.has(id)){const next=new Set(loadingTabs);next.delete(id);loadingTabs=next;}
+ historyNavigation.delete(id);
  closed=rememberClosed(closed,tabs[i],i);const paired=!!split?.includes(id);if(paired)clearSplit();dropPage(id);tabs=tabs.filter(t=>t.id!==id);
  if(!tabs.length){newTab();return;}
  if(current===id)selectTab(tabs[Math.min(i,tabs.length-1)]);else if(paired)sync(active.url);
@@ -525,6 +647,7 @@ function clearHistory(){
  try{
    localStorage.removeItem(historyKey);
    historyRevision++;
+   historyNavigation.clear();
    historyEntries=[];
    return true;
  }catch{
@@ -532,15 +655,23 @@ function clearHistory(){
    return false;
  }
 }
+function deleteHistoryEntry(url:string){
+  const entries=removeHistoryEntry(historyEntries,url);
+  if(entries.length===historyEntries.length)return;
+  const key=canonicalHistoryUrl(url);
+  for(const [tabId,pending] of historyNavigation)if(pending===key)historyNavigation.delete(tabId);
+  historyRevision++;
+  saveHistory(entries);
+}
 function openHistoryEntry(url:string){
  if(!valid(url))return;
  newTab();
  go(url);
 }
-function go(text:string){const u=target(text);if(!u){if(text.trim())message='Enter an HTTP or HTTPS address, or search the web.';return;}
- scanSnapshot=null;panel='';message='';query='';addressOpen=false;address=u;recordVisit(u);pendingNavigation.set(current,u);replaceTab(current,{url:u,title:pageTitles.get(pageKey(u))||host(u),sleeping:undefined});sync(u);
+function go(text:string){closeAllSuggest();const u=target(text);if(!u){if(text.trim())message='Enter an HTTP or HTTPS address, or search the web.';return;}
+ scanSnapshot=null;panel='';message='';query='';addressOpen=false;address=u;recordVisit(u);historyNavigation.set(current,canonicalHistoryUrl(u));pendingNavigation.set(current,u);replaceTab(current,{url:u,title:pageTitles.get(pageKey(u))||host(u),sleeping:undefined});sync(u);
 }
-function home(){scanSnapshot=null;clearSplit();dropPage(current);panel='';message='';address='';replaceTab(current,{url:'',title:'New tab',sleeping:undefined,muted:undefined,volume:undefined});sync();}
+function home(){closeAllSuggest();scanSnapshot=null;historyNavigation.delete(current);clearSplit();dropPage(current);panel='';message='';address='';replaceTab(current,{url:'',title:'New tab',sleeping:undefined,muted:undefined,volume:undefined});sync();}
 function openPanel(name:string){
  spotMenu=null;tabMenuClosing=false;clearTimeout(tabMenuCloseTimer);sheetClosing=null;clearTimeout(sheetCloseTimer);if(name!=='scan')scanSnapshot=null;if(name==='pin'){pinFormVersion++;pinSaving=false;pinTitle='';pinUrl='';pinIcon='';pinDetails=undefined;}if(name==='downloads')placeDownloads();
  panel=name;message='';sync((name==='settings'||name==='downloads')&&ready?active.url:'');
@@ -552,13 +683,13 @@ function dismiss(){
  if(panel==='scan')scanSnapshot=null;
  if(panel==='settings'||panel==='downloads'){
    sheetClosing=panel;clearTimeout(sheetCloseTimer);
-   sheetCloseTimer=setTimeout(()=>{sheetClosing=null;},170);
+   sheetCloseTimer=setTimeout(()=>{sheetClosing=null;void tick().then(()=>sync(active.url));},170);
  }
  panel='';message='';sync(active.url);
 }
 
 function finish(){ready=true;dismiss();}
-async function nav(op:string){if(!active.url||panel||busy||!native)return;try{await invoke(op);}catch(e){report(e);}}
+async function nav(op:string){if(!active.url||panel||busy||!native)return;if(op==='page_reload')historyNavigation.set(current,canonicalHistoryUrl(active.url));try{await invoke(op);}catch(e){report(e);}}
 function hidePinRemoval(){
  clearTimeout(pinHoverTimer);
  revealedPin='';
@@ -687,6 +818,7 @@ function toggleAddress(){if(addressOpen)addressOpen=false;else void revealAddres
 function addressClickAway(e:PointerEvent){
  if(releaseNotes)return;
  const el=e.target;if(!(el instanceof Element))return;
+ if(!el.closest('.search-box'))closeAllSuggest();
  if(extensionPageKind&&!el.closest('.tab-menu'))closeExtensionPages();
  if(chromeMenu&&!el.closest('.chrome-context-menu'))closeChromeMenu();
  if(spotMenu&&!el.closest('.tab-menu'))closeTabMenu();
@@ -740,8 +872,27 @@ function keys(e:KeyboardEvent){
     {#if muted}<path d="m16 9 6 6m0-6-6 6"/>{:else}<path d="M16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>{/if}
   </svg>
 {/snippet}
+{#snippet suggestLabel(which:SuggestWhich,item:SuggestItem)}
+  {#each highlightParts(item.text,which==='home'?query:address) as part}<span class:part-match={part.match}>{part.part}</span>{/each}
+{/snippet}
 {#snippet addressField()}
-  <form class="address" on:submit|preventDefault={()=>go(address)}>{@render searchGlyph()}<input aria-label="Address and search" placeholder="Search or enter an address" bind:value={address} bind:this={field}/><button type="button" class="pin-current" title="Pin this page" aria-label="Pin this page" disabled={!active.url||!!panel||pins.some(p=>p.url===active.url)} on:click={pinCurrent}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M12 3l2.7 5.45 6.02.88-4.36 4.24 1.03 5.99L12 16.73l-5.39 2.83 1.03-5.99L3.28 9.33l6.02-.88z"/></svg></button></form>
+  <div class="search-box address-box">
+    <form class="address" class:joined={suggestState.address.open} on:submit|preventDefault={()=>go(address)}>
+      {@render searchGlyph()}
+      <input aria-label="Address and search" placeholder="Search or enter an address" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-expanded={suggestState.address.open} aria-controls="address-suggest-list" bind:value={address} bind:this={field} on:input={(e)=>scheduleSuggestions('address',e.currentTarget.value)} on:keydown={(e)=>suggestKeys('address',e)} on:blur={()=>closeSuggest('address')}/>
+      <button type="button" class="pin-current" title="Pin this page" aria-label="Pin this page" disabled={!active.url||!!panel||pins.some(p=>p.url===active.url)} on:click={pinCurrent}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M12 3l2.7 5.45 6.02.88-4.36 4.24 1.03 5.99L12 16.73l-5.39 2.83 1.03-5.99L3.28 9.33l6.02-.88z"/></svg></button>
+    </form>
+    {#if suggestState.address.open}
+      <div class="suggest" id="address-suggest-list" role="listbox" aria-label="Suggestions" bind:this={addressSuggestEl}>
+        {#each suggestState.address.items as item,i}
+          <button type="button" class="suggest-item" class:selected={suggestState.address.index===i} role="option" aria-selected={suggestState.address.index===i} title={item.text} on:pointerdown|preventDefault={()=>openSuggestion(item)} on:mouseenter={()=>setSuggest('address',{index:i})}>
+            <span class="suggest-icon">{#if item.kind==='local'}<SiteIcon url={item.url??''} icon={item.icon||pageIcons.get(siteKey(item.url??''))}/>{:else}{@render searchGlyph()}{/if}</span>
+            <span class="suggest-text">{@render suggestLabel('address',item)}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
 {/snippet}
 {#snippet navigation()}
 <div class="navigation"><button title="Go back" aria-label="Go back" disabled={!active.url||!!panel} on:click={()=>nav('page_back')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15.25 18.5-6.5-6.5 6.5-6.5"/></svg></button><button title="Go forward" aria-label="Go forward" disabled={!active.url||!!panel} on:click={()=>nav('page_forward')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8.75 18.5 6.5-6.5-6.5-6.5"/></svg></button><button title="Reload" aria-label="Reload" disabled={!active.url||!!panel} on:click={()=>nav('page_reload')}><svg class="icon reload-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 6.34"/><path d="M20 4v7h-7"/></svg></button></div>
@@ -762,7 +913,7 @@ function keys(e:KeyboardEvent){
 <div class="profile-actions">{@render downloadsButton()}{@render profileButton()}</div>
 {/snippet}
 
-<div class="browser" use:smoothWheel={reduceMotion} class:top={layout==='top'&&panel!=='welcome'} class:compact={density==='compact'&&panel!=='welcome'} class:minimal={toolbar==='minimal'&&panel!=='welcome'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
+<div class="browser" style={tintStyle} use:smoothWheel={reduceMotion} class:top={layout==='top'&&panel!=='welcome'} class:compact={density==='compact'&&panel!=='welcome'} class:minimal={toolbar==='minimal'&&panel!=='welcome'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
   {#if toolbar!=='minimal'||floatingAddress||panel==='welcome'}
   <header class="chrome" inert={panel==='unpin'}>
     {#if toolbar!=='minimal'||panel==='welcome'}
@@ -792,7 +943,7 @@ function keys(e:KeyboardEvent){
     {#if inlineAddressMode&&layout==='top'}
       <div class="inline-address-slot" class:shown={inlineAddress} inert={!inlineAddress}>{@render addressField()}</div>
     {/if}
-    <div class="tabs">
+    <div class="tabs" bind:this={tabsEl}>
       {#each tabs as tab (tab.id)}
         <div class="tab" data-tab={tab.id} class:active={current===tab.id} class:sleeping={!!tab.sleeping} class:loading={loadingTabs.has(tab.id)}>
           <button class="tab-title" on:contextmenu={(e)=>showTabMenu(e,tab)} on:keydown={(e)=>{if(e.key==="ContextMenu"||(e.shiftKey&&e.key==="F10"))showTabMenu(e,tab);}} on:auxclick={(e)=>middleTab(e,tab.id)} on:mousedown={(e)=>{if(e.button===1)e.preventDefault();}} aria-current={current===tab.id?'page':undefined} aria-label={canMute&&tab.muted?tab.title+' (muted)':undefined} title={tab.title+(tab.sleeping?' (asleep)':'')+(canMute&&tab.muted?' (muted)':'')} on:click={()=>selectTab(tab)}>
@@ -800,7 +951,7 @@ function keys(e:KeyboardEvent){
               {#if tab.url&&pageIcons.has(siteKey(tab.url))}<SiteIcon url={tab.url} icon={pageIcons.get(siteKey(tab.url))}/>
               {:else if tab.sleeping}<svg class="icon" viewBox="0 0 24 24"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>
               {:else if tab.url}<SiteIcon url={tab.url}/>
-              {:else}<img class="tab-brand-icon" src={appIcon} alt="" draggable="false"/>{/if}
+              {:else}<img class="tab-brand-icon" src={tabIcon} alt="" draggable="false"/>{/if}
             </span>
             {#if canMute&&tab.muted}<span class="tab-muted" aria-hidden="true">{@render speakerGlyph(true)}</span>{/if}
             <span>{tab.title}</span>
@@ -820,7 +971,7 @@ function keys(e:KeyboardEvent){
   {#if zoomToast}<div class="zoom-note" class:zoom-leaving={zoomLeaving} role="status">{zoomToast}</div>{/if}
 {#if spotMenu}
 {@const muted=!!tabs.find(t=>t.id===spotMenu?.id)?.muted}
-<div class="tab-menu" class:menu-exit={tabMenuClosing} role="group" aria-label="Tab actions" tabindex="-1" bind:this={tabMenu} style:left={spotMenu.x+'px'} style:top={spotMenu.y+'px'}>
+<div class="tab-menu" class:menu-exit={tabMenuClosing} role="group" aria-label="Tab actions" tabindex="-1" bind:this={tabMenu} use:fitTabMenu style:left={spotMenu.x+'px'} style:top={spotMenu.y+'px'}>
   {#if canMute}<button on:click={()=>{if(spotMenu)toggleTabMute(spotMenu.id);}}>{@render speakerGlyph(!muted)}{muted?'Unmute tab':'Mute tab'}</button>{/if}
   {#if native&&spotMenu.id&&tabs.find(t=>t.id===spotMenu.id)?.url}
   {@const vtab=tabs.find(t=>t.id===spotMenu.id)}
@@ -894,7 +1045,23 @@ function keys(e:KeyboardEvent){
       {/if}
       <div class="home-inner">
         {#key showNewTabGreeting}<NewTabGreeting enabled={showNewTabGreeting} />{/key}
-        <form class="home-search" on:submit|preventDefault={()=>go(query)}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-fill="" cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><input aria-label="Search or go to a site" bind:value={query} placeholder={'Search '+searchLabel+' or enter a URL'} /><button class:show-go={query.trim().length>0} title="Search" aria-label="Search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></form>
+        <div class="search-box home-box">
+          <form class="home-search" class:joined={suggestState.home.open} on:submit|preventDefault={()=>go(query)}>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-fill="" cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
+            <input aria-label="Search or go to a site" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-expanded={suggestState.home.open} aria-controls="home-suggest-list" bind:value={query} placeholder={'Search '+searchLabel+' or enter a URL'} on:input={(e)=>scheduleSuggestions('home',e.currentTarget.value)} on:keydown={(e)=>suggestKeys('home',e)} on:blur={()=>closeSuggest('home')}/>
+            <button class:show-go={query.trim().length>0} title="Search" aria-label="Search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+          </form>
+          {#if suggestState.home.open}
+            <div class="suggest" id="home-suggest-list" role="listbox" aria-label="Suggestions" bind:this={homeSuggestEl}>
+              {#each suggestState.home.items as item,i}
+                <button type="button" class="suggest-item" class:selected={suggestState.home.index===i} role="option" aria-selected={suggestState.home.index===i} title={item.text} on:pointerdown|preventDefault={()=>openSuggestion(item)} on:mouseenter={()=>setSuggest('home',{index:i})}>
+                  <span class="suggest-icon">{#if item.kind==='local'}<SiteIcon url={item.url??''} icon={item.icon||pageIcons.get(siteKey(item.url??''))}/>{:else}{@render searchGlyph()}{/if}</span>
+                  <span class="suggest-text">{@render suggestLabel('home',item)}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
         <div class="quick-grid" aria-label="Pinned sites">
           {#each pins as pin (pin.url)}
             <div class="pin" role="group" on:pointerenter={(e)=>revealPinRemoval(e,pin.url)} on:pointerleave={hidePinRemoval}>
@@ -922,7 +1089,7 @@ function keys(e:KeyboardEvent){
 {/if}
   {#if panel==='settings'||sheetClosing==='settings'}
 <div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" class:sheet-exit={sheetClosing==='settings'&&panel!=='settings'} use:observeSheet bind:this={settingsSheet} tabindex="-1">
-    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory bind:theme {importPins} {updateImage} {historyEntries} {clearHistory} {openHistoryEntry} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
+    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:backgroundTint bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory bind:searchSuggestions bind:theme {importPins} {updateImage} {historyEntries} {clearHistory} {deleteHistoryEntry} {openHistoryEntry} {pageIcons} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
   </div></div>
 {:else if panel==='pin'}
 <div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}}>
@@ -1022,7 +1189,7 @@ function keys(e:KeyboardEvent){
 .tab-muted{order:1;display:grid;place-items:center;flex:none;color:var(--muted);animation:drift-fade 140ms ease-out}
 .tab-muted .icon{width:14px;height:14px}
 .tab-icon{width:16px;height:16px;flex:none;display:grid;place-items:center;color:#aeb4bd;font-size:9.5px;font-weight:600;background:#2a2e34;border-radius:3px}
-.tab-brand-icon{width:100%;height:100%;object-fit:contain;display:block}
+.tab-brand-icon{width:19px;height:19px;object-fit:contain;display:block}
 .tab-icon:has(.tab-brand-icon){background:transparent}
 .tab-icon .icon{width:12px;height:12px;stroke-width:1.5}
 .close{width:22px;height:22px;display:grid;place-items:center;color:#a0a5ad;margin-right:3px;padding:0;opacity:0;pointer-events:none;transition:opacity .1s,color .1s}
@@ -1362,7 +1529,10 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .top .inline-address-slot.shown {flex-basis:clamp(145px,24vw,330px);margin-inline-end:0}
 .compact-toolbar .inline-address-slot {position:absolute;inset:0}
 .tab{height:32px;border-radius:7px;animation:drift-tab-in 170ms var(--drift-ease-out) both}
-.top .tab{width:clamp(112px,13.5vw,180px);height:28px}
+.top .tabs{flex:0 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.top .tabs::-webkit-scrollbar{display:none}
+.top .tab{flex:0 1 auto;min-width:72px;width:clamp(112px,13.5vw,180px);height:28px}
+.top .new-top{flex:none}
 .tab.active{background:var(--raised);box-shadow:none}
 .tab:hover:not(.active){background:var(--hover);color:var(--ink)}
 .tab-title{gap:7px;padding-inline-start:8px;font-size:12.5px}
@@ -1468,4 +1638,27 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .scene.christmas .scene-background{display:block;background:rgb(8 10 14 / .3)}
 .scene.christmas .scene-background::after{display:none}
 .scene.christmas .home-search:focus-within{border-color:#c5d9ea}
+
+/* Chrome surfaces crossfade when the background tint changes. */
+.browser,.chrome,.tab-zone,main{transition:background-color .35s ease}
+
+/* Search suggestions: the dropdown joins the bottom of its search bar. */
+.search-box{position:relative}
+.address-box{flex:1;min-width:0}
+.search-box>form{width:100%}
+.address.joined,.home-search.joined{border-bottom-color:transparent;border-bottom-left-radius:0;border-bottom-right-radius:0}
+.home-box{--suggest-bg:#1b1d21;--suggest-border:#454a52;--suggest-radius:7px}
+.scene .home-box{--suggest-bg:#2d3034;--suggest-border:#454a52;--suggest-radius:12px}
+.address-box{--suggest-bg:#222428;--suggest-border:#3d4146;--suggest-radius:8px}
+.suggest{position:absolute;left:0;right:0;top:calc(100% - 1px);z-index:40;display:grid;gap:1px;padding:4px;background:var(--suggest-bg);border:0;border-radius:0 0 var(--suggest-radius) var(--suggest-radius);box-shadow:0 10px 28px rgb(0 0 0/.28);animation:suggest-in 120ms ease-out both}
+@keyframes suggest-in{from{opacity:0}}
+.suggest-item{display:flex;align-items:center;gap:10px;width:100%;min-height:30px;padding:4px 8px;border:0;border-radius:6px;background:transparent;color:var(--ink);font-size:12.5px;text-align:left;cursor:pointer;transition:background-color 120ms ease-out}
+.suggest-item.selected{background:rgb(255 255 255/.09)}
+.suggest-icon{display:grid;place-items:center;width:18px;height:18px;flex:none;color:#aeb3ba;overflow:hidden;font-size:10px;font-weight:650}
+.suggest-icon img{width:100%;height:100%;object-fit:contain;display:block}
+.suggest-icon .icon{width:15px;height:15px}
+.suggest-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#dfe3e8;font-weight:500}
+.suggest-text .part-match{color:#8f96a0;font-weight:400}
+.suggest-item.selected .suggest-text{color:#ffffff}
+@media(forced-colors:active){.suggest{border:1px solid CanvasText}.suggest-item.selected{background:Highlight;color:HighlightText}}
 </style>

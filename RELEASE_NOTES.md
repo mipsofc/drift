@@ -1,3 +1,10 @@
+# Drift 0.1.18
+
+- A new Drift icon.
+- Search suggestions as you type in the address bar, blending your history and shortcuts with suggestions from your chosen search engine. Text that looks like a password, an email address, a URL, or a file path is never sent to a suggestion service.
+- The new-tab wallpaper now tints the window chrome to match its dominant colour.
+- Bug fixes and UI polish throughout.
+
 # Drift 0.1.17
 
 - Extension popups and options pages now open from an extension's ⋯ menu in Settings in a small window sharing the browsing profile. One verified limit: WebView2 reports the popup itself as the active tab to `chrome.tabs.query`, so extensions that look up the current tab from their popup may not work as they do in Chrome.
