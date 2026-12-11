@@ -9,6 +9,7 @@ import {filterHistoryEntries,groupHistoryEntries,type HistoryEntry} from './hist
 
 type ExtensionInfo={id:string;name:string;enabled:boolean;description?:string;icon?:string|null;builtIn?:boolean;popup?:string|null;optionsPage?:string|null};
 type ExtensionPageResult={kind:string;id:string;page:string;url:string;open:boolean};
+export type ExtensionTabInfo={id:number;url:string;title:string;active:boolean;index:number;muted:boolean;sleeping:boolean};
 const native=typeof window!=='undefined'&&'__TAURI_INTERNALS__' in window;
 let extensions:ExtensionInfo[]=[];
 let extensionsState:'idle'|'loading'|'ready'|'error'='idle';
@@ -240,7 +241,7 @@ async function openExtensionPage(extension:ExtensionInfo,kind:'popup'|'options')
   extensionsNoticeError=false;
   extensionsNotice='';
   try{
-    const result=await invoke<ExtensionPageResult>('extensions_open_page',{id:extension.id,kind});
+    const result=await invoke<ExtensionPageResult>('extensions_open_page',{id:extension.id,kind,tabs:extensionTabs});
     window.dispatchEvent(new CustomEvent('drift-extension-page',{detail:{open:result.open,kind:result.kind}}));
   }catch(error){
     extensionsNoticeError=true;
@@ -307,6 +308,7 @@ export let reduceMotion=false;
 export let linkTarget:'tab'|'same'='tab';
 export let rememberHistory=true;
 export let searchSuggestions=true;
+export let extensionTabs:ExtensionTabInfo[]=[];
 export let theme:'off'|'christmas'='off';
 export let importPins:()=>void;
 export let dismiss:()=>void;
@@ -316,11 +318,12 @@ export let pinCount=0;
 // small toggle header.
 const navGroups:{label:string;items:string[]}[]=[
   {label:'Interface',items:['Appearance','Themes']},
-  {label:'Browsing',items:['Search','Browsing','Cookies','Extensions']},
+  {label:'Browsing',items:['Search','Browsing','Cookies']},
   {label:'Library & data',items:['Shortcuts','History']},
   {label:'General',items:['Profile','About']},
+  {label:'Beta',items:['Extensions']},
 ];
-let openNavGroups:Record<string,boolean>={'Interface':true,'Browsing':true,'Library & data':true,'General':true};
+let openNavGroups:Record<string,boolean>={'Interface':true,'Browsing':true,'Beta':false,'Library & data':true,'General':true};
 function toggleNavGroup(label:string){openNavGroups={...openNavGroups,[label]:!openNavGroups[label]};}
 const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard photo'},{key:'custom',title:'Custom image',hint:'Choose a photo from your computer.'},{key:'plain',title:'Plain',hint:'Solid dark background'}];
 </script>
@@ -524,7 +527,7 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
         </div>
       </div>
     {:else if section==='Extensions'}
-      <p class="extensions-lead">Popups and options pages open in a small window. One limit to know about: in this WebView2 runtime, a popup's <code>chrome.tabs.query(&#123;active: true, currentWindow: true&#125;)</code> returns the popup itself instead of your page (verified against a test extension), so extensions that look up the current tab from their popup may not work as they do in Chrome.</p>
+      <p class="extensions-lead">Popups and options pages open in a small window. Drift gives them a snapshot of your tabs from when they were opened, so <code>chrome.tabs.query</code>, <code>chrome.tabs.get</code> and <code>chrome.tabs.getCurrent</code> report your pages instead of the popup itself; tab changes after a popup opens aren't reflected until it is reopened.</p>
       <form class="extensions-install" on:submit|preventDefault={installFromWebstore}>
         <input type="text" bind:value={webstoreInput} placeholder="Paste a Chrome Web Store link or ID" aria-label="Chrome Web Store link or ID" autocomplete="off" spellcheck="false" disabled={webstoreBusy||!native} on:input={clearInstallError} />
         <button type="submit" class="extensions-add" class:ready={webstoreValid} aria-busy={webstoreBusy||undefined} disabled={webstoreBusy||!webstoreValid||!native}>{#if webstoreBusy}<span class="extensions-spinner" aria-hidden="true"></span>Installing…{:else}Add{/if}</button>

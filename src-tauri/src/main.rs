@@ -667,6 +667,18 @@ fn main(){
         .setup(|app|{
             // Drift draws its own styled context menus everywhere.
             if let Some(main)=app.get_webview("main"){page_tools::disable_default_context_menus(&main);}
+            // Built-in uBlock Origin Lite: install the bundled package once the
+            // browsing profile exists, unless it is already loaded there.
+            #[cfg(windows)]
+            {
+                let app=app.handle().clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    tauri::async_runtime::block_on(async move {
+                        let _=extensions::install_bundled(&app).await;
+                    });
+                });
+            }
             // Test hook (like DRIFT_TEST_IPC): load an unpacked extension folder at
             // startup so automated tests need no native folder picker.
             #[cfg(windows)]

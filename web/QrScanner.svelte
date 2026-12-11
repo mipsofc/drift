@@ -112,7 +112,7 @@
  style:--capture-ratio={page ? page.width/page.height : undefined}>
  {#if page}
   <header class="live-tools">
-   <span>Drag around the QR code</span>
+   {#if !area}<span>Drag around the QR code</span>{/if}
    {@render scanWhole()}
    {@render closeControl()}
   </header>
@@ -168,7 +168,7 @@
  .payload{display:block;max-height:88px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;margin:5px 0 9px;color:var(--muted);user-select:text;unicode-bidi:isolate}
  .open{background:var(--accent);color:#14181b}
  .open:hover:not(:disabled){background:var(--accent);filter:brightness(1.08)}
- .live-tools{position:absolute;z-index:2;top:10px;right:10px;flex-wrap:wrap;gap:6px;max-width:calc(100% - 20px);margin:0;padding:5px 6px 5px 10px;border-radius:9px;background:var(--frame);box-shadow:0 3px 12px #0006;pointer-events:none}
+ .live-tools{position:absolute;z-index:2;left:10px;bottom:10px;flex-wrap:wrap;gap:6px;max-width:calc(100% - 20px);margin:0;padding:5px 6px 5px 10px;border-radius:9px;background:var(--frame);box-shadow:0 3px 12px #0006;pointer-events:none}
  .live-tools span{font-size:12px;margin-right:3px}
  .live-tools button{height:27px;pointer-events:auto}
  .live .preview{position:relative;display:block;width:min(100%,var(--capture-width),calc(100cqh * var(--capture-ratio)));aspect-ratio:var(--capture-ratio);margin:0;border-radius:0}

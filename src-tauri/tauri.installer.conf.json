@@ -1,1 +1,1 @@
-{"bundle":{"active":true,"targets":["nsis"],"icon":["icons/icon.ico"],"windows":{"nsis":{"installMode":"currentUser","installerIcon":"icons/icon.ico"},"webviewInstallMode":{"type":"skip"}}}}
+{"bundle":{"active":true,"targets":["nsis"],"icon":["icons/icon.ico"],"resources":["extensions/ublock-origin-lite.crx"],"windows":{"nsis":{"installMode":"currentUser","installerIcon":"icons/icon.ico"},"webviewInstallMode":{"type":"skip"}}}}

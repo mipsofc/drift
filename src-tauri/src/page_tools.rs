@@ -170,6 +170,8 @@ pub async fn capture(page: tauri::Webview) -> Result<Vec<u8>, String> {
     if size.width == 0 || size.height == 0 || u64::from(size.width) * u64::from(size.height) > 18_000_000 {
         return Err("Resize the window to capture this page.".into());
     }
+    // Never capture the menu backdrop blur into the snapshot.
+    set_menu_blur(&page, false);
     let (tx, rx) = mpsc::channel();
     page.with_webview(move |platform| unsafe {
         let callback_tx = tx.clone();

@@ -1,3 +1,9 @@
+# Drift 0.1.19
+
+- uBlock Origin Lite is now built in. Drift ships with it and installs it into your browsing profile on first run, so content blocking works out of the box.
+- Extensions in Settings moved to their own Beta category (collapsed by default), since extension support is still buggy.
+- Updated app icon, plus bug fixes and polish throughout.
+
 # Drift 0.1.18
 
 - A new Drift icon.

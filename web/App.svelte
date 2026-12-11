@@ -18,11 +18,11 @@ import ReleaseNotesDialog from './ReleaseNotes.svelte';
 import {notesForLaunch,previewRelease,type ReleaseNotes} from './release-notes';
 import {cacheFavicon,cachePageTitle,loadPageCache,pageKey,siteKey} from './page-cache';
 import appIcon from './drift-icon.png';
-import tabIcon from './drift-tab-icon.png';
 import christmasBackground from './christmas-2026.png';
 import courtyardBackground from './courtyard.png';
 import {dominantFromPixels,tintPalette} from './tint.mjs';
 import {readSession,writeSession,rememberClosed,reopenTab,nextTabId,type ClosedTab,type SessionTab as Tab} from './session';
+type UiBar={id:string;edge:string;items:UiItem[]};
 type Pin={url:string;title:string;folder?:string[];icon?:string;defaultIcon?:string};
 type PinMetadata={title:string;icon:string};
 type Layout='side'|'top';
@@ -336,11 +336,16 @@ function fitTabMenu(node:HTMLElement){
     if(!spotMenu||tabMenuClosing)return;
     const x=Math.min(spotMenu.x,Math.max(8,window.innerWidth-node.offsetWidth-8));
     const y=Math.min(spotMenu.y,Math.max(8,window.innerHeight-node.offsetHeight-8));
-    if(x!==spotMenu.x||y!==spotMenu.y){spotMenu={...spotMenu,x,y};void tick().then(updateGeometry);}
+    if(x!==spotMenu.x||y!==spotMenu.y)spotMenu={...spotMenu,x,y};
+    // Always re-sync: when the menu grows (e.g. the volume note loads in) the
+    // native page clip must grow too, or the page paints over the new rows.
+    void tick().then(updateGeometry);
   };
   const resize=new ResizeObserver(clamp);resize.observe(node);
+  // The entrance animation scales the menu; re-sync once it settles at full size.
+  node.addEventListener('animationend',clamp);
   window.addEventListener('resize',clamp);
-  return{destroy:()=>{resize.disconnect();window.removeEventListener('resize',clamp);}};
+  return{destroy:()=>{resize.disconnect();node.removeEventListener('animationend',clamp);window.removeEventListener('resize',clamp);}};
 }
 function applySplit(id:number){
  if(split?.includes(id)){clearSplit();sync(active.url);return;}
@@ -388,7 +393,11 @@ async function scanQr(){
    await tick();
    const viewport=bounds();
    if(!viewport)throw Error('Page viewport is unavailable.');
-   await invoke('page_rect',viewport);
+   // Clear the overlay clip (and the menu backdrop blur it enables) before
+   // capturing, or the snapshot itself comes out blurred.
+   await invoke('page_rect',{...viewport,clip:null,companion:viewport.companion?{...viewport.companion,clip:null}:null});
+   if(current!==id||request!==version||panel)return;
+   await new Promise(resolve=>setTimeout(resolve,80));
    if(current!==id||request!==version||panel)return;
    const raw=await invoke<ArrayBuffer|number[]>('page_capture');
    if(current!==id||request!==version||panel)return;
@@ -831,7 +840,7 @@ function nativeShortcut(e:Event){runShortcut((e as CustomEvent<string>).detail);
 function middleTab(e:MouseEvent,id:number){if(e.button===1){e.preventDefault();closeTab(id);}}
 function keys(e:KeyboardEvent){
  if(releaseNotes)return;
- if(panel==='unpin'){
+  if(panel==='unpin'){
    if(e.key==='Escape'){e.preventDefault();finishRemoval(false);}
    return;
  }
@@ -914,6 +923,7 @@ function keys(e:KeyboardEvent){
 {/snippet}
 
 <div class="browser" style={tintStyle} use:smoothWheel={reduceMotion} class:top={layout==='top'&&panel!=='welcome'} class:compact={density==='compact'&&panel!=='welcome'} class:minimal={toolbar==='minimal'&&panel!=='welcome'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
+  
   {#if toolbar!=='minimal'||floatingAddress||panel==='welcome'}
   <header class="chrome" inert={panel==='unpin'}>
     {#if toolbar!=='minimal'||panel==='welcome'}
@@ -951,7 +961,7 @@ function keys(e:KeyboardEvent){
               {#if tab.url&&pageIcons.has(siteKey(tab.url))}<SiteIcon url={tab.url} icon={pageIcons.get(siteKey(tab.url))}/>
               {:else if tab.sleeping}<svg class="icon" viewBox="0 0 24 24"><path data-icon-fill="" d="M19.7 15.8a8.2 8.2 0 0 1-11.5-11A8.3 8.3 0 1 0 19.7 15.8Z"/></svg>
               {:else if tab.url}<SiteIcon url={tab.url}/>
-              {:else}<img class="tab-brand-icon" src={tabIcon} alt="" draggable="false"/>{/if}
+              {:else}<img class="tab-brand-icon" src={appIcon} alt="" draggable="false"/>{/if}
             </span>
             {#if canMute&&tab.muted}<span class="tab-muted" aria-hidden="true">{@render speakerGlyph(true)}</span>{/if}
             <span>{tab.title}</span>
@@ -1089,7 +1099,7 @@ function keys(e:KeyboardEvent){
 {/if}
   {#if panel==='settings'||sheetClosing==='settings'}
 <div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" class:sheet-exit={sheetClosing==='settings'&&panel!=='settings'} use:observeSheet bind:this={settingsSheet} tabindex="-1">
-    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:backgroundTint bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory bind:searchSuggestions bind:theme {importPins} {updateImage} {historyEntries} {clearHistory} {deleteHistoryEntry} {openHistoryEntry} {pageIcons} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
+    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:backgroundTint bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory bind:searchSuggestions bind:theme extensionTabs={tabs.map((t,i)=>({id:t.id,url:t.url,title:t.title,active:t.id===current,index:i,muted:!!t.muted,sleeping:!!t.sleeping}))} {importPins} {updateImage} {historyEntries} {clearHistory} {deleteHistoryEntry} {openHistoryEntry} {pageIcons} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
   </div></div>
 {:else if panel==='pin'}
 <div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}}>
@@ -1189,7 +1199,7 @@ function keys(e:KeyboardEvent){
 .tab-muted{order:1;display:grid;place-items:center;flex:none;color:var(--muted);animation:drift-fade 140ms ease-out}
 .tab-muted .icon{width:14px;height:14px}
 .tab-icon{width:16px;height:16px;flex:none;display:grid;place-items:center;color:#aeb4bd;font-size:9.5px;font-weight:600;background:#2a2e34;border-radius:3px}
-.tab-brand-icon{width:19px;height:19px;object-fit:contain;display:block}
+.tab-brand-icon{width:100%;height:100%;object-fit:contain;display:block}
 .tab-icon:has(.tab-brand-icon){background:transparent}
 .tab-icon .icon{width:12px;height:12px;stroke-width:1.5}
 .close{width:22px;height:22px;display:grid;place-items:center;color:#a0a5ad;margin-right:3px;padding:0;opacity:0;pointer-events:none;transition:opacity .1s,color .1s}
@@ -1660,5 +1670,5 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .suggest-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#dfe3e8;font-weight:500}
 .suggest-text .part-match{color:#8f96a0;font-weight:400}
 .suggest-item.selected .suggest-text{color:#ffffff}
-@media(forced-colors:active){.suggest{border:1px solid CanvasText}.suggest-item.selected{background:Highlight;color:HighlightText}}
+
 </style>

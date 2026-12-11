@@ -56,6 +56,45 @@ pub struct ExtensionPageState {
     pub height: f64,
 }
 
+/// One Drift tab as reported to an extension popup (see extension_tabs_web.js).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionTabInput {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+    pub index: i64,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub sleeping: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TabsSnapshot {
+    window_id: i64,
+    tabs: Vec<TabSnapshot>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TabSnapshot {
+    id: i64,
+    url: String,
+    title: String,
+    active: bool,
+    index: i64,
+    window_id: i64,
+    pinned: bool,
+    discarded: bool,
+    status: &'static str,
+    muted: bool,
+    audible: bool,
+    highlighted: bool,
+}
+
 pub fn extension_page_label(kind: &str) -> Option<&'static str> {
     match kind {
         "popup" => Some("extension-popup"),
@@ -140,9 +179,12 @@ fn extension_page_url(id: &str, page: &str) -> Option<url::Url> {
 /// clipboard helper and Edge's PDF viewer. WebView2 exposes no built-in flag on
 /// `ICoreWebView2BrowserExtension`, so these stable IDs are the identifier; in
 /// the profile's Secure Preferences both are `location` 5 (component) entries.
+pub(crate) const BUNDLED_UBLOCK_LITE_ID: &str = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+
 const BUILTIN_EXTENSION_IDS: &[&str] = &[
     "dgiklkfkllikcanfonkcabmbdfmgleag", // Microsoft Clipboard Extension
     "mhjfbmdgcfjbbpaeojofohoefgiehjai", // Microsoft Edge PDF Viewer
+    BUNDLED_UBLOCK_LITE_ID,            // uBlock Origin Lite, bundled in the app
 ];
 
 fn is_builtin_id(id: &str) -> bool {
@@ -240,15 +282,15 @@ pub async fn extensions_install_webstore(caller: Webview, app: AppHandle, input:
 }
 
 #[tauri::command]
-pub async fn extensions_open_page(caller: Webview, app: AppHandle, id: String, kind: String) -> Result<ExtensionPageInfo, String> {
+pub async fn extensions_open_page(caller: Webview, app: AppHandle, id: String, kind: String, tabs: Option<Vec<ExtensionTabInput>>) -> Result<ExtensionPageInfo, String> {
     crate::caller_ok(&caller)?;
     #[cfg(windows)]
     {
-        open_page_impl(&app, id, kind).await
+        open_page_impl(&app, id, kind, tabs.unwrap_or_default()).await
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, id, kind);
+        let _ = (app, id, kind, tabs);
         Err(WINDOWS_ONLY.into())
     }
 }
@@ -296,7 +338,7 @@ fn notify_extension_page(app: &AppHandle, kind: &str, open: bool) {
 }
 
 #[cfg(windows)]
-async fn open_page_impl(app: &AppHandle, id: String, kind: String) -> Result<ExtensionPageInfo, String> {
+async fn open_page_impl(app: &AppHandle, id: String, kind: String, tabs: Vec<ExtensionTabInput>) -> Result<ExtensionPageInfo, String> {
     use tauri::{LogicalSize, Position, Size};
 
     validate_id(&id)?;
@@ -324,16 +366,8 @@ async fn open_page_impl(app: &AppHandle, id: String, kind: String) -> Result<Ext
             close_extension_page(app, label);
             return Ok(ExtensionPageInfo { kind, id, page, url: url.to_string(), open: false });
         }
-        existing.navigate(url.clone()).map_err(|e| e.to_string())?;
-        if let Ok(mut pages) = app.state::<ExtensionPages>().0.lock() {
-            if let Some(state) = pages.get_mut(label) {
-                state.id = id.clone();
-                state.page = page.clone();
-            }
-        }
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(ExtensionPageInfo { kind, id, page, url: url.to_string(), open: true });
+        // Recreate so the tabs shim below gets this opening's tab snapshot.
+        close_extension_page(app, label);
     }
 
     let extensions = list_impl(app).await?;
@@ -354,9 +388,29 @@ async fn open_page_impl(app: &AppHandle, id: String, kind: String) -> Result<Ext
     let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("browsing-profile");
     let nav_id = id.clone();
     let new_window_app = app.clone();
+    let tabs_snapshot = TabsSnapshot {
+        window_id: 1,
+        tabs: tabs.iter().map(|tab| TabSnapshot {
+            id: tab.id,
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            active: tab.active,
+            index: tab.index,
+            window_id: 1,
+            pinned: false,
+            discarded: tab.sleeping,
+            status: if tab.sleeping { "unloaded" } else { "complete" },
+            muted: tab.muted,
+            audible: false,
+            highlighted: tab.active,
+        }).collect(),
+    };
+    let tabs_json = serde_json::to_string(&tabs_snapshot).unwrap_or_else(|_| "{\"windowId\":1,\"tabs\":[]}".into());
+    let tabs_init = format!("window.__driftExtensionTabs = {tabs_json};\n{}", include_str!("extension_tabs_web.js"));
     let builder = tauri::webview::WebviewBuilder::new(label, tauri::WebviewUrl::External(url.clone()))
         .data_directory(data)
         .browser_extensions_enabled(true)
+        .initialization_script(tabs_init)
         .initialization_script(crate::page_tools::CONTEXT_MENU_INIT)
         .disable_drag_drop_handler()
         .on_navigation(move |target| {
@@ -478,10 +532,24 @@ pub(crate) fn store_install_target(url: &url::Url) -> Option<String> {
 }
 
 /// Installs a store extension in the background and reports the outcome to Drift's chrome.
+/// Tells any open store page webview to update its "Add to Drift" button.
+#[cfg(windows)]
+fn notify_store_pages(app: &tauri::AppHandle, id: &str, state: &str) {
+    let id = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
+    let state = serde_json::to_string(state).unwrap_or_else(|_| "\"\"".into());
+    let script = "window.dispatchEvent(new CustomEvent('drift-store-install-state',{detail:{id:".to_owned()
+        + &id + ",state:" + &state + "}}))";
+    for (label, webview) in app.webviews() {
+        if label == "main" { continue; }
+        let _ = webview.eval(&script);
+    }
+}
+
 pub(crate) fn install_from_store(app: tauri::AppHandle, id: String) {
     #[cfg(windows)]
     tauri::async_runtime::spawn(async move {
         let result = install_store_package(&app, &id).await;
+        notify_store_pages(&app, &id, if result.is_ok() { "added" } else { "error" });
         notify_extension(&app, result);
     });
     #[cfg(not(windows))]
@@ -506,42 +574,7 @@ fn notify_extension(app: &tauri::AppHandle, result: Result<ExtensionInfo, String
 
 /// Runs in store pages. Turns the store's own install button, which cannot work in
 /// WebView2, into a request Drift handles, and adds a visible fallback button.
-pub(crate) const STORE_BRIDGE: &str = r#"
-(() => {
-  if (location.hostname !== 'chromewebstore.google.com' && location.hostname !== 'chrome.google.com') return;
-  const extensionId = () => (location.pathname.match(/[a-p]{32}/) || [])[0];
-  const install = () => {
-    const id = extensionId();
-    if (id) location.href = 'drift-ext:' + id;
-  };
-  addEventListener('click', (event) => {
-    const id = extensionId();
-    if (!id) return;
-    const target = event.target instanceof Element ? event.target.closest('button, a, [role="button"]') : null;
-    if (!target) return;
-    const label = (target.getAttribute('aria-label') || target.textContent || '').replace(/\s+/g, ' ').trim();
-    if (!/add to chrome/i.test(label)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    install();
-  }, true);
-  const mount = () => {
-    const existing = document.getElementById('drift-store-install');
-    if (!extensionId()) { existing?.remove(); return; }
-    if (existing) return;
-    const button = document.createElement('button');
-    button.id = 'drift-store-install';
-    button.type = 'button';
-    button.textContent = 'Add to Drift';
-    button.setAttribute('aria-label', 'Add this extension to Drift');
-    button.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;padding:11px 16px;border:0;border-radius:999px;background:#202225;color:#eff0f2;font:600 13px/1 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45);cursor:pointer';
-    button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); install(); });
-    document.documentElement.append(button);
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once:true}); else mount();
-  setInterval(mount, 1500);
-})();
-"#;
+pub(crate) const STORE_BRIDGE: &str = include_str!("store_bridge_web.js");
 
 fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
@@ -612,7 +645,7 @@ async fn download_crx(id: &str) -> Result<Vec<u8>, String> {
         .referer(false)
         .build()
         .map_err(|_| "The Chrome Web Store could not be reached.".to_owned())?;
-    let url = format!("https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0&acceptformat=crx3&x=id%3D{id}%26uc");
+    let url = format!("https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0&acceptformat=crx3&x=id%3D{id}%26installsource%3Dondemand%26uc");
     let mut response = client.get(url).send().await
         .map_err(|_| "The Chrome Web Store could not be reached.".to_owned())?
         .error_for_status()
@@ -1001,8 +1034,14 @@ async fn install_store_package(app: &AppHandle, id: &str) -> Result<ExtensionInf
     if let Some(prior) = prior {
         let _ = remove_impl(app, prior).await;
     }
+    notify_store_pages(app, id, "downloading");
     let package = download_crx(id).await?;
-    let folder = unpack_crx(app, id, &package)?;
+    let app_blocking = app.clone();
+    let id_owned = id.to_owned();
+    let folder = tauri::async_runtime::spawn_blocking(move || unpack_crx(&app_blocking, &id_owned, &package))
+        .await
+        .map_err(|_| "The extension could not be stored.".to_owned())??;
+    notify_store_pages(app, id, "adding");
     let info = match add_or_confirm(app, &folder).await {
         Ok(info) => info,
         Err(error) => {
@@ -1014,6 +1053,41 @@ async fn install_store_package(app: &AppHandle, id: &str) -> Result<ExtensionInf
     installs.push(StoreInstall { loaded_id: info.id.clone(), folder: folder.to_string_lossy().into_owned() });
     let _ = write_store_installs(app, &installs);
     Ok(info)
+}
+
+#[cfg(windows)]
+fn bundled_crx_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(resources) = app.path().resource_dir() {
+        candidates.push(resources.join("extensions").join("ublock-origin-lite.crx"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("extensions").join("ublock-origin-lite.crx"));
+        }
+    }
+    candidates.push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions").join("ublock-origin-lite.crx"));
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Installs the bundled uBlock Origin Lite package into the browsing profile
+/// unless a copy is already loaded there (store installs keep the same ID).
+#[cfg(windows)]
+pub(crate) async fn install_bundled(app: &AppHandle) -> Result<(), String> {
+    if let Ok(list) = list_impl(app).await {
+        if list.iter().any(|extension| extension.id == BUNDLED_UBLOCK_LITE_ID || extension.name == "uBlock Origin Lite") {
+            return Ok(());
+        }
+    }
+    let path = bundled_crx_path(app).ok_or("The bundled extension package is missing.")?;
+    let package = std::fs::read(&path).map_err(|_| "The bundled extension package could not be read.".to_owned())?;
+    let folder = unpack_crx(app, BUNDLED_UBLOCK_LITE_ID, &package)?;
+    let info = add_or_confirm(app, &folder).await?;
+    let mut installs = read_store_installs(app);
+    installs.retain(|install| std::path::Path::new(&install.folder) != folder.as_path());
+    installs.push(StoreInstall { loaded_id: info.id.clone(), folder: folder.to_string_lossy().into_owned() });
+    let _ = write_store_installs(app, &installs);
+    Ok(())
 }
 
 /// Drops a removed store extension's mapping and its unpacked folder.
@@ -1075,6 +1149,18 @@ pub(crate) async fn with_profile<T: Send + 'static>(
         std::sync::mpsc::Sender<Result<T, String>>,
     ) + Send + 'static,
 ) -> Result<T, String> {
+    with_profile_timeout(app, std::time::Duration::from_secs(8), operation).await
+}
+
+#[cfg(windows)]
+pub(crate) async fn with_profile_timeout<T: Send + 'static>(
+    app: &AppHandle,
+    timeout: std::time::Duration,
+    operation: impl FnOnce(
+        &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Profile7,
+        std::sync::mpsc::Sender<Result<T, String>>,
+    ) + Send + 'static,
+) -> Result<T, String> {
     use std::sync::mpsc;
     use std::time::Duration;
     use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Profile7, ICoreWebView2_13};
@@ -1093,7 +1179,7 @@ pub(crate) async fn with_profile<T: Send + 'static>(
             Err(_) => { let _ = callback_tx.send(Err("Extensions are unavailable in this WebView2 runtime.".into())); }
         }
     }).map_err(|_| "The extension profile is unavailable.".to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(8)))
+    tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(timeout))
         .await
         .map_err(|_| "The extension request did not finish.".to_owned())?
         .map_err(|_| "The extension request did not finish.".to_owned())?
@@ -1189,7 +1275,8 @@ async fn add_impl(app: &AppHandle, folder: &std::path::Path) -> Result<Extension
     use windows_core::HSTRING;
 
     let folder = valid_folder(folder)?;
-    with_profile(app, move |profile, tx| {
+    // First loads of large extensions can take well over the usual 8s.
+    with_profile_timeout(app, std::time::Duration::from_secs(45), move |profile, tx| {
         let callback_tx = tx.clone();
         let path = HSTRING::from(folder.as_path());
         unsafe {
@@ -1338,7 +1425,7 @@ mod tests {
     fn builtins_are_the_component_extensions() {
         assert!(is_builtin_id("dgiklkfkllikcanfonkcabmbdfmgleag"));
         assert!(is_builtin_id("mhjfbmdgcfjbbpaeojofohoefgiehjai"));
-        assert!(!is_builtin_id("ddkjiahejlhfcafbddmgiahcphecmpfh"));
+        assert!(is_builtin_id("ddkjiahejlhfcafbddmgiahcphecmpfh"));
     }
 
     #[test]
