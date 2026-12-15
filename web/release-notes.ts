@@ -31,7 +31,8 @@ export function notesForLaunch(storage: Storage, alreadySetUp: boolean): Release
   storage.setItem(versionKey, installedVersion);
   if (!lastVersion && !alreadySetUp) return null;
 
-  const [heading, ...lines] = releaseMarkdown.trim().split(/\r?\n/);
+  const [latest] = releaseMarkdown.trim().split(/\r?\n(?=# Drift )/);
+  const [heading, ...lines] = latest.split(/\r?\n/);
   const highlights = heading.trim() === `# Drift ${installedVersion}`
     ? lines.flatMap(line => line.startsWith('- ') ? [{ text: line.slice(2).trim() }] : [])
     : [];

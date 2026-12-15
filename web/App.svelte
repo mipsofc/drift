@@ -3,6 +3,8 @@ import {onMount,tick} from 'svelte';
 import {invoke} from '@tauri-apps/api/core';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import './icons.css';
+import ShortcutDrop from './ShortcutDrop.svelte';
+import GlassLens from './GlassLens.svelte';
 import Preferences from './Preferences.svelte';
 import Downloads from './Downloads.svelte';
 import QrScanner from './QrScanner.svelte';
@@ -48,10 +50,12 @@ async function captionAction(action:'minimize'|'maximize'|'close'){
 let tabs:Tab[]=[{id:1,url:'',title:'New tab'}], current=1, next=2; let closed:ClosedTab[]=[];
 let layout:Layout='side', pins:Pin[]=[], address='', query='', panel='welcome', ready=false;
 let releaseNotes:ReleaseNotes|null=null;
-let settingsSection='Appearance', background='wallpaper', blurBackground=false, backgroundTint=true, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, searchSuggestions=true, addressOpen=false, sleepMinutes=0, hydrated=false;
+let settingsSection='Appearance', background='wallpaper', blurBackground=false, liquidGlass=false, backgroundTint=true, wallpaper='', profileName='', avatar='', banner='', engine='google', density='comfortable', toolbar='standard', iconStyle='outline', showHome=true, closeButtons:'hover'|'always'='hover', reduceMotion=false, linkTarget:'tab'|'same'='tab', rememberHistory=true, searchSuggestions=true, addressOpen=false, sleepMinutes=0, hydrated=false;
 let theme:Theme='off';
 let bgTint:ReturnType<typeof tintPalette>=null, tintSeq=0, tintFor='', tintStyle:string|undefined=undefined;
-$: effectiveBackground=!backgroundTint?'':theme==='christmas'?christmasBackground:background==='custom'&&wallpaper?wallpaper:background==='plain'?'':courtyardBackground;
+$: sceneImage=theme==='christmas'?christmasBackground:background==='custom'&&wallpaper?wallpaper:background==='plain'?'':courtyardBackground;
+$: effectiveBackground=backgroundTint?sceneImage:'';
+$: glassImage=liquidGlass&&!blurBackground?sceneImage:'';
 $: if(hydrated)void updateTint(effectiveBackground);
 $: tintStyle=backgroundTint&&bgTint?Object.entries(bgTint).map(([name,value])=>`--${name}:${value}`).join(';'):undefined;
 async function updateTint(source:string){
@@ -87,6 +91,7 @@ type SuggestItem={kind:'local'|'search';text:string;url?:string;icon?:string};
 let suggestState:Record<SuggestWhich,{items:SuggestItem[];open:boolean;index:number}>={home:{items:[],open:false,index:-1},address:{items:[],open:false,index:-1}};
 let suggestTimers:Record<SuggestWhich,ReturnType<typeof setTimeout>|undefined>={home:undefined,address:undefined};
 let suggestSeq:Record<SuggestWhich,number>={home:0,address:0};
+let homeListHeight=0, addressListHeight=0;
 let homeSuggestEl:HTMLElement|undefined, addressSuggestEl:HTMLElement|undefined;
 function setSuggest(which:SuggestWhich,patch:Partial<{items:SuggestItem[];open:boolean;index:number}>){
   suggestState={...suggestState,[which]:{...suggestState[which],...patch}};
@@ -165,7 +170,7 @@ $: if(layout==='top'&&current&&tabsEl){
     else if(rect.right>view.right)el.scrollLeft+=rect.right-view.right+8;
   });
 }
-$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,backgroundTint,showNewTabGreeting,glyphLayout,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory,searchSuggestions,theme,sleepMinutes,zoomSites});
+$: if(hydrated) persist({layout,pins,setup:ready,background,blurBackground,liquidGlass,backgroundTint,showNewTabGreeting,glyphLayout,wallpaper,profileName,avatar,banner,engine,density,toolbar,iconStyle,showHome,closeButtons,reduceMotion,linkTarget,rememberHistory,searchSuggestions,theme,sleepMinutes,zoomSites});
 $: if(hydrated) saveSession(tabs,current,closed);
 function saveSession(snapshot:Tab[],selected:number,recent:ClosedTab[]){try{writeSession(localStorage,snapshot,selected,recent);}catch{}}
 function flushSession(){if(hydrated)saveSession(tabs,current,closed);}
@@ -176,6 +181,7 @@ onMount(()=>{
  historyEntries=readHistory(localStorage,valid);
  try{const raw=localStorage.getItem('drift-settings-v1');if(raw){const s=JSON.parse(raw);layout=s.layout==='top'?'top':'side';pins=Array.isArray(s.pins)?s.pins.filter((p:Pin)=>typeof p.title==='string'&&valid(p.url)):[];ready=s.setup===true;panel=ready?'':'welcome';
    if(['wallpaper','custom','plain'].includes(s.background)) background=s.background;
+   liquidGlass=s.liquidGlass===true;
    blurBackground=s.blurBackground===true;
    backgroundTint=s.backgroundTint!==false;
    showNewTabGreeting=s.showNewTabGreeting!==false;
@@ -1002,7 +1008,9 @@ function runShortcut(action:string) {
 }
 async function revealAddress(){if(toolbar==='minimal')addressOpen=true;await tick();field?.focus();field?.select();}
 function toggleAddress(){if(addressOpen)addressOpen=false;else void revealAddress();}
+let keyboardFocus=false;
 function addressClickAway(e:PointerEvent){
+ keyboardFocus=false;
  if(releaseNotes)return;
  const el=e.target;if(!(el instanceof Element))return;
  if(!el.closest('.search-box'))closeAllSuggest();
@@ -1017,6 +1025,7 @@ function addressBlur(){if(addressOpen)addressOpen=false;}
 function nativeShortcut(e:Event){runShortcut((e as CustomEvent<string>).detail);}
 function middleTab(e:MouseEvent,id:number){if(e.button===1){e.preventDefault();closeTab(id);}}
 function keys(e:KeyboardEvent){
+ if(e.key==='Tab'||(e.ctrlKey&&e.key.toLowerCase()==='l'))keyboardFocus=true;
  if(releaseNotes)return;
   if(panel==='unpin'){
    if(e.key==='Escape'){e.preventDefault();finishRemoval(false);}
@@ -1062,15 +1071,20 @@ function keys(e:KeyboardEvent){
 {#snippet suggestLabel(which:SuggestWhich,item:SuggestItem)}
   {#each highlightParts(item.text,which==='home'?query:address) as part}<span class:part-match={part.match}>{part.part}</span>{/each}
 {/snippet}
+{#snippet menuGlass()}
+  {#if glassImage && !active.url && !panel}
+    {#key glassImage}<GlassLens menu src={glassImage} dim={theme!=='christmas'}/>{/key}
+  {/if}
+{/snippet}
 {#snippet addressField()}
-  <div class="search-box address-box">
+  <div class="search-box address-box" style:--list-height={addressListHeight+'px'}>
     <form class="address" class:joined={suggestState.address.open} on:submit|preventDefault={()=>go(address)}>
       {#if active.url?.startsWith('https://')}<svg class="icon" viewBox="0 0 24 24" role="img" aria-label="Secure connection" title="Secure connection (HTTPS)"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>{:else if active.url?.startsWith('http://')}<svg class="icon" viewBox="0 0 24 24" role="img" aria-label="Not secure" title="Not secure (HTTP)"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.2v.3"/></svg>{:else}{@render searchGlyph()}{/if}
       <input aria-label="Address and search" placeholder="Search or enter an address" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-expanded={suggestState.address.open} aria-controls="address-suggest-list" bind:value={address} bind:this={field} on:input={(e)=>scheduleSuggestions('address',e.currentTarget.value)} on:keydown={(e)=>suggestKeys('address',e)} on:blur={()=>closeSuggest('address')}/>
       <button type="button" class="pin-current" title="Pin this page" aria-label="Pin this page" disabled={!active.url||!!panel||pins.some(p=>p.url===active.url)} on:click={pinCurrent}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-fill="" d="M12 3l2.7 5.45 6.02.88-4.36 4.24 1.03 5.99L12 16.73l-5.39 2.83 1.03-5.99L3.28 9.33l6.02-.88z"/></svg></button>
     </form>
     {#if suggestState.address.open}
-      <div class="suggest" id="address-suggest-list" role="listbox" aria-label="Suggestions" bind:this={addressSuggestEl}>
+      <div class="suggest" id="address-suggest-list" role="listbox" aria-label="Suggestions" bind:this={addressSuggestEl} bind:offsetHeight={addressListHeight}>
         {#each suggestState.address.items as item,i}
           <button type="button" class="suggest-item" class:selected={suggestState.address.index===i} role="option" aria-selected={suggestState.address.index===i} title={item.text} on:pointerdown|preventDefault={()=>openSuggestion(item)} on:mouseenter={()=>setSuggest('address',{index:i})}>
             <span class="suggest-icon">{#if item.kind==='local'}<SiteIcon url={item.url??''} icon={item.icon||pageIcons.get(siteKey(item.url??''))}/>{:else}{@render searchGlyph()}{/if}</span>
@@ -1100,7 +1114,7 @@ function keys(e:KeyboardEvent){
 <div class="profile-actions">{@render downloadsButton()}{@render profileButton()}</div>
 {/snippet}
 
-<div class="browser" style={tintStyle} use:smoothWheel={reduceMotion} class:top={layout==='top'&&panel!=='welcome'} class:compact={density==='compact'&&panel!=='welcome'} class:minimal={toolbar==='minimal'&&panel!=='welcome'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
+<div class="browser" class:liquid-glass={liquidGlass} class:keyboard-focus={keyboardFocus} style={tintStyle} use:smoothWheel={reduceMotion} class:top={layout==='top'&&panel!=='welcome'} class:compact={density==='compact'&&panel!=='welcome'} class:minimal={toolbar==='minimal'&&panel!=='welcome'} class:address-open={floatingAddress} class:inline-address={inlineAddress} class:native-frame={native} class:show-tab-close={closeButtons==='always'} class:reduce-motion={reduceMotion} data-icon-style={iconStyle}>
   
   {#if toolbar!=='minimal'||floatingAddress||panel==='welcome'}
   <header class="chrome" inert={panel==='unpin'}>
@@ -1179,6 +1193,7 @@ function keys(e:KeyboardEvent){
 {#if spotMenu}
 {@const muted=!!tabs.find(t=>t.id===spotMenu?.id)?.muted}
 <div class="tab-menu" class:menu-exit={tabMenuClosing} role="group" aria-label="Tab actions" tabindex="-1" bind:this={tabMenu} use:fitTabMenu style:left={spotMenu.x+'px'} style:top={spotMenu.y+'px'}>
+  {@render menuGlass()}
   {#if canMute}<button on:click={()=>{if(spotMenu)toggleTabMute(spotMenu.id);}}>{@render speakerGlyph(!muted)}{muted?'Unmute tab':'Mute tab'}</button>{/if}
   <button disabled={!tabs.find(t=>t.id===spotMenu.id)?.url} on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();togglePinTab(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M7 21h10M12 11l5 4v2H7v-2l5-4z"/></svg>{tabs.find(t=>t.id===spotMenu.id)?.pinned?'Unpin tab':'Pin tab'}</button>
   <button disabled={!tabs.find(t=>t.id===spotMenu.id)?.url} on:click={()=>{if(spotMenu){const id=spotMenu.id;closeTabMenu();duplicateTab(id);}}}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect data-icon-fill="" x="8" y="8" width="11" height="11" rx="2"/><path d="M15 5H7a2 2 0 0 0-2 2v8"/></svg>Duplicate tab</button>
@@ -1211,6 +1226,7 @@ function keys(e:KeyboardEvent){
 
 {#if chromeMenu}
 <div class="tab-menu chrome-context-menu" class:menu-exit={chromeMenuClosing} role="menu" aria-label="Context menu" tabindex="-1" bind:this={chromeMenuEl} style:left={chromeMenu.x+'px'} style:top={chromeMenu.y+'px'}>
+  {@render menuGlass()}
   <button disabled={!active.url||!!panel} on:click={()=>{closeChromeMenu();void nav('page_back');}}>Back<span class="menu-shortcut">Alt+Left arrow</span></button>
   <button disabled={!active.url||!!panel} on:click={()=>{closeChromeMenu();void nav('page_forward');}}>Forward<span class="menu-shortcut">Alt+Right arrow</span></button>
   <button disabled={!active.url||!!panel} on:click={()=>{closeChromeMenu();void nav('page_reload');}}>Refresh<span class="menu-shortcut">Ctrl+R</span></button>
@@ -1255,15 +1271,18 @@ function keys(e:KeyboardEvent){
         {@render wallpaperSettings()}
       {/if}
       <div class="home-inner">
+        {#if glassImage}
+          {#key glassImage}<GlassLens src={glassImage} dim={theme!=='christmas'}/>{/key}
+        {/if}
         {#key showNewTabGreeting}<NewTabGreeting enabled={showNewTabGreeting} />{/key}
-        <div class="search-box home-box">
+        <div class="search-box home-box" style:--list-height={homeListHeight+'px'}>
           <form class="home-search" class:joined={suggestState.home.open} on:submit|preventDefault={()=>go(query)}>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle data-icon-fill="" cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
             <input aria-label="Search or go to a site" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-expanded={suggestState.home.open} aria-controls="home-suggest-list" bind:value={query} placeholder={'Search '+searchLabel+' or enter a URL'} on:input={(e)=>scheduleSuggestions('home',e.currentTarget.value)} on:keydown={(e)=>suggestKeys('home',e)} on:blur={()=>closeSuggest('home')}/>
             <button class:show-go={query.trim().length>0} title="Search" aria-label="Search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
           </form>
           {#if suggestState.home.open}
-            <div class="suggest" id="home-suggest-list" role="listbox" aria-label="Suggestions" bind:this={homeSuggestEl}>
+            <div class="suggest" id="home-suggest-list" role="listbox" aria-label="Suggestions" bind:this={homeSuggestEl} bind:offsetHeight={homeListHeight}>
               {#each suggestState.home.items as item,i}
                 <button type="button" class="suggest-item" class:selected={suggestState.home.index===i} role="option" aria-selected={suggestState.home.index===i} title={item.text} on:pointerdown|preventDefault={()=>openSuggestion(item)} on:mouseenter={()=>setSuggest('home',{index:i})}>
                   <span class="suggest-icon">{#if item.kind==='local'}<SiteIcon url={item.url??''} icon={item.icon||pageIcons.get(siteKey(item.url??''))}/>{:else}{@render searchGlyph()}{/if}</span>
@@ -1273,21 +1292,25 @@ function keys(e:KeyboardEvent){
             </div>
           {/if}
         </div>
-        <div class="quick-grid" aria-label="Pinned sites">
-          {#each pins as pin (pin.url)}
-            <div class="pin" role="group" on:pointerenter={(e)=>revealPinRemoval(e,pin.url)} on:pointerleave={hidePinRemoval}>
-              <button class="pin-main" title={(pin.folder?.join(' / ')||'')+' '+pin.url} on:click={()=>go(pin.url)}>
-                <b><SiteIcon url={pin.url} icon={pin.icon||pageIcons.get(siteKey(pin.url))||pin.defaultIcon} lookup/></b>
-                <span>{pin.title}</span>
-              </button>
-              <button type="button" class="remove-pin" class:revealed={revealedPin===pin.url}
-                title="Remove shortcut" aria-label={'Remove '+pin.title+' shortcut'} on:click={(e)=>askToRemove(pin,e.currentTarget)}>
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-outline-only d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 10v6m4-6v6"/><path data-icon-filled-only fill-rule="evenodd" d="M10 3a2 2 0 0 0-2 2v1H5a1 1 0 0 0 0 2h1l1 11a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-11h1a1 1 0 0 0 0-2h-3V5a2 2 0 0 0-2-2zm0 2h4v1h-4zm1 6a1 1 0 1 0-2 0v5a1 1 0 1 0 2 0zm4 0a1 1 0 1 0-2 0v5a1 1 0 1 0 2 0z"/></svg>
-              </button>
+        {#key current}
+          <ShortcutDrop {reduceMotion}>
+            <div class="quick-grid" aria-label="Pinned sites">
+              {#each pins as pin (pin.url)}
+                <div class="pin" role="group" on:pointerenter={(e)=>revealPinRemoval(e,pin.url)} on:pointerleave={hidePinRemoval}>
+                  <button class="pin-main" title={(pin.folder?.join(' / ')||'')+' '+pin.url} on:click={()=>go(pin.url)}>
+                    <b><SiteIcon url={pin.url} icon={pin.icon||pageIcons.get(siteKey(pin.url))||pin.defaultIcon} lookup/></b>
+                    <span>{pin.title}</span>
+                  </button>
+                  <button type="button" class="remove-pin" class:revealed={revealedPin===pin.url}
+                    title="Remove shortcut" aria-label={'Remove '+pin.title+' shortcut'} on:click={(e)=>askToRemove(pin,e.currentTarget)}>
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path data-icon-outline-only d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 10v6m4-6v6"/><path data-icon-filled-only fill-rule="evenodd" d="M10 3a2 2 0 0 0-2 2v1H5a1 1 0 0 0 0 2h1l1 11a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-11h1a1 1 0 0 0 0-2h-3V5a2 2 0 0 0-2-2zm0 2h4v1h-4zm1 6a1 1 0 1 0-2 0v5a1 1 0 1 0 2 0zm4 0a1 1 0 1 0-2 0v5a1 1 0 1 0 2 0z"/></svg>
+                  </button>
+                </div>
+              {/each}
+              <button class="quick-add" bind:this={addPinButton} aria-label="Pin a site" title="Pin a site" on:click={()=>openPanel('pin')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
             </div>
-          {/each}
-          <button class="quick-add" bind:this={addPinButton} aria-label="Pin a site" title="Pin a site" on:click={()=>openPanel('pin')}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-        </div>
+          </ShortcutDrop>
+        {/key}
       </div>
     </section>
   {:else if active.sleeping}
@@ -1313,7 +1336,7 @@ function keys(e:KeyboardEvent){
   {/if}
   {#if panel==='settings'||sheetClosing==='settings'}
 <div class="main-overlay settings-overlay" class:over-site={!!active.url}><div class="settings-sheet" class:sheet-exit={sheetClosing==='settings'&&panel!=='settings'} use:observeSheet bind:this={settingsSheet} tabindex="-1">
-    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:backgroundTint bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory bind:searchSuggestions bind:sleepMinutes bind:theme extensionTabs={tabs.map((t,i)=>({id:t.id,url:t.url,title:t.title,active:t.id===current,index:i,muted:!!t.muted,sleeping:!!t.sleeping}))} {importPins} {updateImage} {historyEntries} {clearHistory} {deleteHistoryEntry} {openHistoryEntry} {pageIcons} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
+    <Preferences bind:section={settingsSection} bind:layout bind:background bind:blurBackground bind:liquidGlass bind:backgroundTint bind:showNewTabGreeting bind:glyphLayout bind:wallpaper bind:profileName bind:avatar bind:banner bind:engine bind:density bind:toolbar bind:iconStyle bind:showHome bind:closeButtons bind:reduceMotion bind:linkTarget bind:rememberHistory bind:searchSuggestions bind:sleepMinutes bind:theme extensionTabs={tabs.map((t,i)=>({id:t.id,url:t.url,title:t.title,active:t.id===current,index:i,muted:!!t.muted,sleeping:!!t.sleeping}))} {importPins} {updateImage} {historyEntries} {clearHistory} {deleteHistoryEntry} {openHistoryEntry} {pageIcons} pinCount={pins.length} dismiss={()=>ready?dismiss():openPanel('welcome')}/>
   </div></div>
 {:else if panel==='pin'}
 <div class="main-overlay shortcut-overlay" role="presentation" on:click={(e)=>{if(e.target===e.currentTarget)dismiss();}}>
@@ -1927,4 +1950,105 @@ main:has(.home.scene){margin-right:8px;margin-bottom:8px;border-radius:var(--rad
 .suggest-text .part-match{color:#8f96a0;font-weight:400}
 .suggest-item.selected .suggest-text{color:#ffffff}
 
+/* Shortcuts rest as squares; a held hover expands the pill to show the name,
+   and leaving collapses it straight back (no delay on the way out). */
+.scene .pin-main{gap:0;padding-inline:7.5px}
+.scene .pin-main>span{min-width:0;max-width:0;opacity:0;margin-left:0;padding-right:0;overflow:hidden;transition:max-width 320ms ease-out,opacity 180ms ease-out,margin-left 320ms ease-out,padding-right 320ms ease-out}
+.scene .pin:hover .pin-main>span{max-width:130px;opacity:1;margin-left:7px;padding-right:3.5px;transition:max-width 320ms ease-out 550ms,opacity 180ms ease-out 550ms,margin-left 320ms ease-out 550ms,padding-right 320ms ease-out 550ms}
+.scene .pin:focus-within .pin-main>span{max-width:130px;opacity:1;margin-left:7px;padding-right:3.5px;transition:max-width 320ms ease-out,opacity 180ms ease-out,margin-left 320ms ease-out,padding-right 320ms ease-out}
+
+.scene .quick-grid{margin:0 auto;gap:9px;position:relative}
+.scene .quick-grid .pin-main,.scene .quick-grid .quick-add{border-radius:999px}
+
+/* Keep the existing solid surfaces for high contrast and reduced transparency. */
+@media (forced-colors:none) and (not (prefers-reduced-transparency:reduce)) and (not (prefers-contrast:more)){
+  .browser.liquid-glass{
+    --glass-edge:inset 0 1px 0 rgb(255 255 255/.29),inset 0 0 0 1px rgb(255 255 255/.12),inset 0 -2px 5px rgb(255 255 255/.05),0 6px 16px rgb(0 0 0/.16);
+  }
+  .liquid-glass .scene :is(.home-search,.quick-add,.pin-main){
+    box-shadow:var(--glass-edge);
+    color:#fff;
+  }
+  .liquid-glass .home-inner{position:relative;isolation:isolate}
+  .liquid-glass .scene .home-inner :is(.home-search,.quick-add,.pin-main){
+    border:0;
+    background:rgb(22 26 32/.38);
+    backdrop-filter:blur(6px) saturate(135%);
+    text-shadow:0 1px 4px rgb(0 0 0/.65);
+  }
+  .liquid-glass .scene .home-inner :is(.home-search:not(.joined),.quick-add,.pin-main){border-radius:999px}
+  .liquid-glass .scene .home-inner:where(:has(> :global(canvas.ready))) :is(.home-search:where(:not(.joined)),.quick-add,.pin-main){
+    background:transparent;box-shadow:none;backdrop-filter:none;
+  }
+  .liquid-glass .scene .home-search input{color:white;text-shadow:inherit}
+  .liquid-glass .scene .home-search input::placeholder{color:rgb(255 255 255/.94)}
+  .liquid-glass .scene .home-search>svg,.liquid-glass .scene .home-search button,.liquid-glass .scene .quick-add .icon{
+    color:white;filter:drop-shadow(0 1px 3px rgb(0 0 0/.55))
+  }
+  .liquid-glass .scene .home-inner :is(.pin-main,.quick-add):hover{background-color:rgb(255 255 255/.16)}
+  .liquid-glass .scene .home-inner :is(.pin-main,.quick-add):active{background-color:rgb(255 255 255/.28)}
+  .liquid-glass .address{
+    background:rgb(255 255 255/.09);
+    box-shadow:var(--glass-edge);
+  }
+  .liquid-glass .address:hover:not(:focus-within){background:rgb(65 70 78/.84)}
+  .liquid-glass :is(.address,.home-search):focus-within{outline:none;border-color:transparent}
+  .liquid-glass .scene .home-inner .home-search:focus-within{background-color:rgb(0 0 0/.12)}
+  .liquid-glass .address:focus-within{background-color:rgb(255 255 255/.15)}
+  .liquid-glass.keyboard-focus :is(.address,.home-search):focus-within{outline:2px solid var(--accent);outline-offset:2px}
+  /* One surface around the field and list. The dropdown stays out of flow. */
+  .liquid-glass .home-inner,.browser.liquid-glass.minimal .chrome{animation-fill-mode:backwards}
+  .liquid-glass .search-box:has(>.joined){z-index:40;isolation:isolate}
+  .liquid-glass .search-box:has(>.joined)::before{
+    content:"";position:absolute;inset:0 0 calc(-1 * var(--list-height));z-index:-1;
+    border-radius:var(--suggest-radius);pointer-events:none;
+  }
+  .liquid-glass .tab-menu,.liquid-glass .search-box:has(>.joined)::before{
+    background:rgb(24 27 33/.73);
+    backdrop-filter:blur(30px) saturate(135%);
+    box-shadow:inset 0 1px rgb(255 255 255/.24),inset 0 0 0 1px rgb(255 255 255/.11),0 12px 32px rgb(0 0 0/.26);
+  }
+  .liquid-glass .tab-menu{
+    --quiet:#c2c7cf;--muted:#c2c7cf;--edge:rgb(255 255 255/.13);
+    border:0;padding:7px;border-radius:13px;
+  }
+  .liquid-glass .tab-menu:has(> :global(canvas.ready)){
+    background:transparent;backdrop-filter:none;box-shadow:0 12px 32px rgb(0 0 0/.24);
+    border-radius:17px;--quiet:#e0e5eb;--muted:#e0e5eb;
+  }
+  .liquid-glass .tab-menu:has(> :global(canvas.ready)) button{
+    text-shadow:0 1px 4px rgb(0 0 0/.75);border-radius:10px
+  }
+  .liquid-glass .tab-menu button:disabled{opacity:.7}
+  .liquid-glass .tab-menu button:not(:disabled):hover,
+  .liquid-glass .tab-menu button:focus-visible,.liquid-glass .suggest-item.selected{background:rgb(255 255 255/.13)}
+  /* A native site's pixels are in a separate webview behind the cutout. */
+  .liquid-glass:has(main.website) .tab-menu,
+  .liquid-glass:has(main.website) .address-box:has(>.joined)::before{
+    background:color-mix(in srgb,var(--frame) 65%,#24272e);
+    backdrop-filter:none;
+  }
+  .liquid-glass .tab-menu:not(.menu-exit){animation:drift-fade 120ms ease-out}
+  .liquid-glass .scene .home-inner .home-search.joined,
+  .liquid-glass .search-box .address.joined,.liquid-glass .search-box .suggest{
+    background:transparent;box-shadow:none;backdrop-filter:none;transition:none;
+  }
+  .liquid-glass .search-box .suggest{top:100%;padding:5px 6px 6px}
+  .liquid-glass .suggest::before{
+    content:"";position:absolute;inset:0 12px auto;height:1px;background:rgb(255 255 255/.12)
+  }
+  .liquid-glass .home-box{--suggest-radius:17px}
+  .liquid-glass .home-box .suggest-item{border-radius:11px;padding-inline:10px}
+  .liquid-glass .suggest-text{color:white;text-shadow:0 1px 4px rgb(0 0 0/.72)}
+  .liquid-glass .suggest-icon,.liquid-glass .suggest-text .part-match{color:#e0e5eb}
+  .liquid-glass .home-inner:has(.home-search.joined) :global(.shortcut-drop){visibility:hidden}
+  .liquid-glass .home-inner:has(> :global(canvas.ready)) .home-box:has(>.joined)::before{display:none}
+  /* An opacity animation on the overlay isolates the sheet from its backdrop. */
+  .liquid-glass .settings-overlay:not(.over-site){animation:none}
+  .liquid-glass .settings-overlay:not(.over-site) .settings-sheet{
+    backdrop-filter:blur(32px) saturate(135%);
+    box-shadow:0 15px 44px rgb(0 0 0/.32);
+  }
+  .liquid-glass .over-site .settings-sheet{background:var(--frame)}
+}
 </style>

@@ -317,6 +317,7 @@ export let section='Appearance';
 export let layout:'side'|'top'='side';
 export let background='wallpaper';
 export let blurBackground=false;
+export let liquidGlass=false;
 export let backgroundTint=true;
 export let showNewTabGreeting=true;
 export let glyphLayout:'off'|'island'|'card'='island';
@@ -522,11 +523,23 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
       </section>
     {:else if section==='Themes'}
       <section class="appearance-section" aria-labelledby="theme-heading">
-        <h2 id="theme-heading">Theme</h2>
+        <h2 id="theme-heading">Browser theme</h2>
+        <div class="background-options theme-options">
+          {#each [false,true] as glass}
+            <button class="option" aria-pressed={liquidGlass===glass} on:click={()=>liquidGlass=glass}>
+              <span class="sample theme-sample browser-preview" class:glass aria-hidden="true"></span>
+              <span class="option-text"><strong>{glass?'Liquid Glass':'Standard'}</strong></span>
+              <span class="choice-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 8 2.5 2.5L12 5"/></svg></span>
+            </button>
+          {/each}
+        </div>
+      </section>
+      <section class="appearance-section" aria-labelledby="new-tab-theme">
+        <h2 id="new-tab-theme">New tab theme</h2>
         <div class="background-options theme-options">
           <button class="option" aria-pressed={theme==='off'} on:click={()=>theme='off'}>
             <span class="sample theme-sample" aria-hidden="true"></span>
-            <span class="option-text"><strong>Off</strong><span>Drift's standard dark look.</span></span>
+            <span class="option-text"><strong>Off</strong><span>Use your chosen background.</span></span>
             <span class="choice-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 8 2.5 2.5L12 5"/></svg></span>
           </button>
           <button class="option" aria-pressed={theme==='christmas'} on:click={()=>theme='christmas'}>
@@ -535,7 +548,7 @@ const variations=[{key:'wallpaper',title:'Default wallpaper',hint:'Courtyard pho
             <span class="choice-mark" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 8 2.5 2.5L12 5"/></svg></span>
           </button>
         </div>
-        <p class="theme-note">Themes change the new-tab page only. Websites are not affected.</p>
+        <p class="theme-note">Browser and new tab themes can be combined. Websites keep their own appearance.</p>
       </section>
     {:else if section==='Shortcuts'}
       <div class="pref-group">
@@ -856,6 +869,9 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
 .sample.plain {background:#121417}
 .theme-options {grid-template-columns:repeat(2,minmax(0,1fr))}
 .theme-sample {position:relative;height:52px;background:#17191b;border:1px solid rgb(255 255 255 / 6%)}
+.browser-preview {display:grid;place-items:center;background:#242424 url('./courtyard.png') center 30%/cover}
+.browser-preview::before {content:"";width:62%;height:18px;border-radius:5px;background:#222428}
+.browser-preview.glass::before {border-radius:20px;background:rgb(22 26 32/.35);backdrop-filter:blur(3px) saturate(135%);box-shadow:inset 0 1px rgb(255 255 255/.4),inset 0 0 0 1px rgb(255 255 255/.18),0 3px 6px rgb(0 0 0/.2)}
 .theme-sample.christmas {background:#17191b center/cover no-repeat}
 .theme-note {margin:10px 0 0;color:var(--settings-muted);font-size:11.5px;line-height:1.4}
 .sample img,.banner img,.avatar img {width:100%;height:100%;object-fit:cover;display:block}
@@ -1193,5 +1209,18 @@ h1 {margin:0;font:650 23px/1.2 'Segoe UI Variable Display','Segoe UI',sans-serif
   .background-options {grid-template-columns:1fr}
   .option {grid-template-columns:44px minmax(0,1fr);align-items:center;padding-right:28px}
   .sample {height:34px}
+}
+@media (forced-colors:none) and (not (prefers-reduced-transparency:reduce)) and (not (prefers-contrast:more)){
+  :global(.liquid-glass) .preferences{
+    --settings-muted:#c5c9d0;
+    --settings-selected:rgb(255 255 255/.15);
+    --settings-hover:rgb(255 255 255/.11);
+    --settings-divider:rgb(255 255 255/.1);
+    background:rgb(24 27 33/.72);
+    border-radius:inherit;
+    box-shadow:inset 0 1px rgb(255 255 255/.22),inset 0 0 0 1px rgb(255 255 255/.1);
+  }
+  :global(.liquid-glass) .pref-body{box-shadow:inset 0 0 0 1px rgb(255 255 255/.045)}
+  :global(.liquid-glass) .pref-nav button.selected{box-shadow:inset 0 1px rgb(255 255 255/.09)}
 }
 </style>

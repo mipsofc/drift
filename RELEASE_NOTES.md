@@ -1,3 +1,9 @@
+# Drift 0.1.21
+
+- Choose Liquid Glass in Settings > Themes for translucent menus, search suggestions and new tab controls. You can combine it with the Christmas theme.
+- Use the arrow below search to reveal your shortcuts. They spread into a horizontal row and fold back when you close it.
+- The shortcut animation respects reduced motion, and glass surfaces keep a solid appearance in high contrast mode.
+
 # Drift 0.1.20
 
 - A crashed tab now shows a “This tab crashed” page with Reload, without affecting your other tabs or the browser.
